@@ -108,3 +108,134 @@ pub async fn ndjson(res: Response<Body>) -> Vec<serde_json::Value> {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
 }
+
+/// Reads NDJSON events one at a time from a streaming response body.
+pub struct EventReader {
+    body: Body,
+    buf: Vec<u8>,
+}
+
+impl EventReader {
+    pub fn new(res: Response<Body>) -> Self {
+        Self {
+            body: res.into_body(),
+            buf: Vec::new(),
+        }
+    }
+
+    /// The next event, or `None` at end of stream.
+    pub async fn next(&mut self) -> Option<serde_json::Value> {
+        loop {
+            if let Some(i) = self.buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = self.buf.drain(..=i).collect();
+                return Some(serde_json::from_slice(&line[..line.len() - 1]).unwrap());
+            }
+            match self.body.frame().await {
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        self.buf.extend_from_slice(&data);
+                    }
+                }
+                Some(Err(e)) => panic!("body error: {e}"),
+                None => return None,
+            }
+        }
+    }
+
+    pub async fn rest(&mut self) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        while let Some(e) = self.next().await {
+            out.push(e);
+        }
+        out
+    }
+}
+
+type FakeFn = dyn Fn(
+        Vec<u8>,
+        Option<String>,
+        &(dyn Fn(pdf2md_engine::Progress) + Sync),
+        &pdf2md_engine::CancelToken,
+    ) -> Result<pdf2md_web::converter::Converted, pdf2md_web::converter::Failure>
+    + Send
+    + Sync;
+
+/// A converter whose behaviour is a closure.
+pub struct FakeConverter(pub Box<FakeFn>);
+
+impl pdf2md_web::converter::Converter for FakeConverter {
+    fn convert(
+        &self,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        progress: &(dyn Fn(pdf2md_engine::Progress) + Sync),
+        cancel: &pdf2md_engine::CancelToken,
+    ) -> Result<pdf2md_web::converter::Converted, pdf2md_web::converter::Failure> {
+        (self.0)(bytes, password, progress, cancel)
+    }
+}
+
+pub fn converted(md: &str, pages: usize) -> pdf2md_web::converter::Converted {
+    pdf2md_web::converter::Converted {
+        markdown: md.to_string(),
+        pages,
+        warnings: vec![],
+    }
+}
+
+/// A fake that waits until cancelled (or `max` elapses), then reports `Cancelled`.
+pub fn wait_for_cancel(
+    _bytes: Vec<u8>,
+    _password: Option<String>,
+    _progress: &(dyn Fn(pdf2md_engine::Progress) + Sync),
+    cancel: &pdf2md_engine::CancelToken,
+) -> Result<pdf2md_web::converter::Converted, pdf2md_web::converter::Failure> {
+    let start = std::time::Instant::now();
+    while !cancel.is_cancelled() && start.elapsed() < std::time::Duration::from_secs(30) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Err(pdf2md_engine::ConvertError::Cancelled.into())
+}
+
+pub fn fake_app(
+    config: pdf2md_web::Config,
+    f: impl Fn(
+            Vec<u8>,
+            Option<String>,
+            &(dyn Fn(pdf2md_engine::Progress) + Sync),
+            &pdf2md_engine::CancelToken,
+        ) -> Result<pdf2md_web::converter::Converted, pdf2md_web::converter::Failure>
+        + Send
+        + Sync
+        + 'static,
+) -> (Router, pdf2md_web::AppState) {
+    let state = pdf2md_web::AppState::with_converter(
+        config,
+        std::sync::Arc::new(FakeConverter(Box::new(f))),
+    );
+    (pdf2md_web::app(state.clone()), state)
+}
+
+pub fn pdf_request(ip: &str) -> Request<Body> {
+    let mut req = convert_request(multipart(&[Part::File("file", "a.pdf", b"%PDF-1.4 fake")]));
+    req.headers_mut().insert("x-client-ip", ip.parse().unwrap());
+    req
+}
+
+/// Poll until the admission counters return to zero (the producer finishes
+/// shortly after the stream ends).
+pub async fn wait_for_idle(state: &pdf2md_web::AppState) {
+    for _ in 0..200 {
+        if state.admission.counts() == (0, 0, 0)
+            && state.admission.free_slots() == state.config.max_concurrent
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!(
+        "admission did not return to idle: {:?}, free slots {}",
+        state.admission.counts(),
+        state.admission.free_slots()
+    );
+}

@@ -3,9 +3,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use pdf2md_web::{app, AppState, Config, COMMIT, VERSION};
+use pdf2md_web::{app, log_filter, AppState, Config, COMMIT, VERSION};
 use tokio::sync::watch;
-use tracing_subscriber::EnvFilter;
 
 // pdf_oxide allocates heavily; mimalloc made conversion 1.6x faster
 // single-threaded and lets page extraction scale across threads, where the
@@ -29,9 +28,7 @@ fn main() {
         .json()
         .with_current_span(true)
         .with_span_list(false)
-        .with_env_filter(
-            EnvFilter::try_new(&config.log_filter).unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+        .with_env_filter(log_filter(&config.log_filter))
         .with_writer(std::io::stdout)
         .init();
 

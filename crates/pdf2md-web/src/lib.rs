@@ -3,8 +3,11 @@
 
 pub mod auth;
 pub mod config;
+pub mod convert;
+pub mod converter;
 pub mod errors;
 pub mod health;
+pub mod limits;
 pub mod me;
 pub mod security;
 pub mod static_files;
@@ -15,7 +18,7 @@ use std::time::Duration;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::middleware;
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use tower::ServiceBuilder;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -23,6 +26,8 @@ use tower_http::trace::TraceLayer;
 use tracing::Span;
 
 pub use config::Config;
+use converter::{Converter, EngineConverter};
+use limits::Admission;
 
 /// Package version, also reported by `/healthz` and `/api/me`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,21 +40,72 @@ pub const SMALL_BODY_LIMIT: usize = 64 * 1024;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    pub admission: Arc<Admission>,
+    pub converter: Arc<dyn Converter>,
 }
 
 impl AppState {
+    /// State backed by the real engine.
     pub fn new(config: Config) -> Self {
+        let converter = EngineConverter {
+            threads: config.engine_threads,
+        };
+        Self::with_converter(config, Arc::new(converter))
+    }
+
+    /// State with an injected converter (tests).
+    pub fn with_converter(config: Config, converter: Arc<dyn Converter>) -> Self {
+        let admission = Admission::new(
+            config.max_concurrent,
+            config.max_queued,
+            config.max_per_user,
+        );
         Self {
             config: Arc::new(config),
+            admission: Arc::new(admission),
+            converter,
         }
     }
 }
 
+/// Crates whose log records may quote document content; always silenced.
+pub const SILENCED_LOG_TARGETS: [&str; 2] = ["pdf_oxide", "office_oxide"];
+
+/// The tracing filter: `base` (`RUST_LOG`), with the PDF parser crates
+/// forced off whatever `base` says, so logs never carry document content.
+pub fn log_filter(base: &str) -> tracing_subscriber::EnvFilter {
+    let mut directives = if base.trim().is_empty() {
+        "info".to_string()
+    } else {
+        base.trim().to_string()
+    };
+    for target in SILENCED_LOG_TARGETS {
+        directives.push_str(&format!(",{target}=off"));
+    }
+    tracing_subscriber::EnvFilter::try_new(&directives).unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(format!(
+            "info,{}=off,{}=off",
+            SILENCED_LOG_TARGETS[0], SILENCED_LOG_TARGETS[1]
+        ))
+    })
+}
+
 /// The complete application router.
 pub fn app(state: AppState) -> Router {
+    let convert_limit = usize::try_from(
+        state
+            .config
+            .max_upload_bytes
+            .saturating_add(convert::MULTIPART_OVERHEAD),
+    )
+    .unwrap_or(usize::MAX);
     let routes = Router::new()
         .route("/healthz", get(health::healthz))
         .route("/api/me", get(me::me))
+        .route(
+            "/api/convert",
+            post(convert::convert).layer(DefaultBodyLimit::max(convert_limit)),
+        )
         .fallback(static_files::serve_static)
         .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT));
 

@@ -1,0 +1,20 @@
+{
+  "subscriptionId": "00000000-0000-0000-0000-000000000000",
+  "resourceGroup": "rg-example",
+  "webAppName": "app-pdf2md-web-example",
+  "authMode": "none",
+  "allowedCidrs": ["203.0.113.0/24"],
+  "entra": {
+    "tenantId": "",
+    "clientId": "",
+    "appDisplayName": "PDF2MD Web",
+    "assignedGroupName": ""
+  },
+  "limits": {
+    "maxUploadBytes": 262144000,
+    "maxConcurrent": 2,
+    "maxQueued": 32,
+    "maxPerUser": 4,
+    "convertTimeoutSecs": 300
+  }
+}

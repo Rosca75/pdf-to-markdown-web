@@ -191,6 +191,7 @@ Read once at startup from environment variables (`config.rs`), except `WEBSITE_A
 | `PDF2MD_AUTH_MODE` | `easyauth` or `none` (any case) | `easyauth` | See [architecture.md](architecture.md#3-authentication-modes-pdf2md_auth_mode) |
 | `WEBSITE_AUTH_ENABLED` | string | unset | Set by App Service when Easy Auth is on. Only `true` (any case) counts. |
 | `PDF2MD_MAX_UPLOAD_BYTES` | u64 ≥ 1 | `262144000` (250 MiB) | Per-file cap |
+| `PDF2MD_MAX_BUFFERED_BYTES` | u64 ≥ upload cap + 1 MiB | `1073741824` (1 GiB), or the upload cap + 1 MiB if larger | Upload bytes held in memory across all requests, queued or converting; a request that would exceed it gets 503 `server_busy` before its body is read |
 | `PDF2MD_MAX_CONCURRENT` | usize ≥ 1 | `2` | Conversions running at once, server-wide |
 | `PDF2MD_MAX_QUEUED` | usize | `32` | Accepted requests waiting for a slot; more gives 503 |
 | `PDF2MD_MAX_PER_USER` | usize ≥ 1 | `4` | In-flight requests per user (Entra object ID, or client IP in `none` mode); more gives 429 |

@@ -70,7 +70,8 @@ list above.
 5. **Malformed multipart framing** (for example a missing boundary) answers 415 `unsupported_media_type`, like a non-multipart body. Non-GET/HEAD requests to static paths answer a plain 405.
 6. **Check order.** `/api/convert` checks the media type (415) and `Content-Length` (413) before admission (429/503), as listed in plan 5.4; plan 3.2 lists admission first. Rejecting an oversized declared body before admission costs nothing and never takes a queue place.
 7. **Reported version.** `/healthz` and `/api/me` report `PDF2MD_BUILD_VERSION`: the version passed to `scripts/package.sh` (through `PDF2MD_VERSION` at build time), else the crate version. CI packages prerelease versions such as `0.0.0-ci.N`, and the smoke test requires `/healthz` to match the package's `VERSION` file.
-8. **Engine panics are isolated twice:** inside `EngineConverter` (as in `jobs.rs`) and again around any `Converter` in the stream producer, so injected converters get the same `internal` mapping.
+8. **Upload memory budget (`PDF2MD_MAX_BUFFERED_BYTES`, default 1 GiB).** Raised in review: with the planned limits, 32 queued and 2 converting requests could each hold a 250 MiB upload, more than 8 GiB on a 7 GB plan shared with other apps. Each request now reserves its declared size (at most the cap + 1 MiB) before its body is read and keeps it until it ends; a request that does not fit gets 503 `server_busy` with `Retry-After: 5`, which the client already retries. The default is raised automatically if the upload cap is larger, and a smaller explicit value is a startup error. Not exposed in the Cloud Shell settings file; set the app setting directly to change it.
+9. **Engine panics are isolated twice:** inside `EngineConverter` (as in `jobs.rs`) and again around any `Converter` in the stream producer, so injected converters get the same `internal` mapping.
 
 ### Frontend (`src/`)
 

@@ -26,6 +26,17 @@ struct Inner {
 pub struct Admission {
     inner: Arc<Inner>,
     slots: Arc<Semaphore>,
+    /// Upload memory budget, in KiB (semaphore permits are counted in KiB so
+    /// one reservation of up to 4 TiB fits the `u32` acquire count).
+    memory: Arc<Semaphore>,
+    memory_kib: usize,
+}
+
+/// Upload memory reserved for one request; released on drop.
+pub type MemoryReservation = OwnedSemaphorePermit;
+
+fn kib(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
 }
 
 /// A permit to run one conversion; released on drop.
@@ -45,7 +56,25 @@ fn lock(m: &Mutex<Counters>) -> MutexGuard<'_, Counters> {
 
 impl Admission {
     pub fn new(max_concurrent: usize, max_queued: usize, max_per_user: usize) -> Self {
+        Self::with_memory(
+            max_concurrent,
+            max_queued,
+            max_per_user,
+            u64::from(u32::MAX) * 1024,
+        )
+    }
+
+    /// As [`Admission::new`], with `max_buffered_bytes` of upload memory to share.
+    pub fn with_memory(
+        max_concurrent: usize,
+        max_queued: usize,
+        max_per_user: usize,
+        max_buffered_bytes: u64,
+    ) -> Self {
+        let memory_kib = kib(max_buffered_bytes) as usize;
         Self {
+            memory: Arc::new(Semaphore::new(memory_kib)),
+            memory_kib,
             inner: Arc::new(Inner {
                 counters: Mutex::new(Counters {
                     per_user: HashMap::new(),
@@ -76,6 +105,25 @@ impl Admission {
             user_key: user_key.to_string(),
             queued: true,
         })
+    }
+
+    /// Reserve `bytes` of upload memory before the body is read, or refuse
+    /// with 503 `server_busy` (the client retries) when the budget is spent.
+    pub fn reserve_memory(&self, bytes: u64) -> Result<MemoryReservation, ApiError> {
+        self.memory
+            .clone()
+            .try_acquire_many_owned(kib(bytes))
+            .map_err(|_| ApiError::server_busy())
+    }
+
+    /// Upload memory currently free, in bytes (rounded to KiB).
+    pub fn free_memory(&self) -> u64 {
+        self.memory.available_permits() as u64 * 1024
+    }
+
+    /// The whole upload memory budget, in bytes (rounded to KiB).
+    pub fn memory_budget(&self) -> u64 {
+        self.memory_kib as u64 * 1024
     }
 
     /// Wait for a conversion slot. On acquisition the ticket leaves the queue;
@@ -164,6 +212,20 @@ mod tests {
         drop(t1);
         drop(t2);
         assert_eq!(a.counts(), (0, 0, 0));
+    }
+
+    #[test]
+    fn memory_budget_is_enforced_and_released() {
+        let a = Admission::with_memory(2, 32, 4, 10 * 1024);
+        let r1 = a.reserve_memory(6 * 1024).unwrap();
+        let err = a.reserve_memory(6 * 1024).err().unwrap();
+        assert_eq!(err.code, "server_busy");
+        assert_eq!(err.retry_after, Some(5));
+        let r2 = a.reserve_memory(4 * 1024).unwrap();
+        assert_eq!(a.free_memory(), 0);
+        drop(r1);
+        drop(r2);
+        assert_eq!(a.free_memory(), a.memory_budget());
     }
 
     #[tokio::test]

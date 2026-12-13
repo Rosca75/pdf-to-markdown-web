@@ -49,6 +49,7 @@ async fn serve(config: Config) -> std::io::Result<()> {
         commit = COMMIT,
         auth_mode = config.auth_mode.as_str(),
         max_upload_bytes = config.max_upload_bytes,
+        max_buffered_bytes = config.max_buffered_bytes,
         max_concurrent = config.max_concurrent,
         max_queued = config.max_queued,
         max_per_user = config.max_per_user,

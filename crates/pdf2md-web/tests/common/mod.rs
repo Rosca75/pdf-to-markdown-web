@@ -228,14 +228,16 @@ pub async fn wait_for_idle(state: &pdf2md_web::AppState) {
     for _ in 0..200 {
         if state.admission.counts() == (0, 0, 0)
             && state.admission.free_slots() == state.config.max_concurrent
+            && state.admission.free_memory() == state.admission.memory_budget()
         {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!(
-        "admission did not return to idle: {:?}, free slots {}",
+        "admission did not return to idle: {:?}, free slots {}, free memory {}",
         state.admission.counts(),
-        state.admission.free_slots()
+        state.admission.free_slots(),
+        state.admission.free_memory()
     );
 }

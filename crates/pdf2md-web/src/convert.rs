@@ -22,11 +22,10 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::auth::user_key;
 use crate::converter::{Converted, Failure};
 use crate::errors::ApiError;
-use crate::limits::Ticket;
+use crate::limits::{MemoryReservation, Ticket};
 use crate::AppState;
 
-/// Allowance for multipart framing on top of the file itself.
-pub const MULTIPART_OVERHEAD: u64 = 1024 * 1024;
+pub use crate::config::MULTIPART_OVERHEAD;
 /// Keep-alive line while waiting or converting quietly.
 pub const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// Minimum spacing between progress events for one file (about 20 per second).
@@ -148,6 +147,13 @@ async fn accept(state: AppState, req: Request) -> Result<Response, ApiError> {
 
     let key = user_key(&req);
     let ticket = state.admission.admit(&key)?;
+    // Reserve the upload's memory before reading it, so queued uploads can
+    // never hold more than PDF2MD_MAX_BUFFERED_BYTES in total. Browsers always
+    // send Content-Length for a FormData upload; without one, assume the cap.
+    let reserve = content_length(&req)
+        .unwrap_or(cap + MULTIPART_OVERHEAD)
+        .min(cap + MULTIPART_OVERHEAD);
+    let memory = state.admission.reserve_memory(reserve)?;
     let request_id = req
         .headers()
         .get("x-request-id")
@@ -169,6 +175,7 @@ async fn accept(state: AppState, req: Request) -> Result<Response, ApiError> {
         state: state.clone(),
         upload,
         tx,
+        _memory: memory,
     };
     let user = hash_key(&key);
     tokio::spawn(async move {
@@ -259,6 +266,8 @@ struct Job {
     state: AppState,
     upload: Upload,
     tx: mpsc::Sender<Bytes>,
+    /// Upload memory reservation, held until the job (and the upload) is dropped.
+    _memory: MemoryReservation,
 }
 
 /// The client went away (the response body was dropped).

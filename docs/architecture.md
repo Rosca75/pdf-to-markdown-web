@@ -39,7 +39,7 @@ This is what the code does, in order (`crates/pdf2md-web/src/lib.rs`, `auth.rs`,
 3. Handler checks:
    1. `Content-Type` is not `multipart/form-data`: 415 `unsupported_media_type`.
    2. `Content-Length` larger than the upload cap + 1 MiB: 413 `too_large`, before any body is read.
-   3. Admission (section 5): the user already has `PDF2MD_MAX_PER_USER` requests in flight: 429 `too_many_requests`; the wait queue holds `PDF2MD_MAX_QUEUED` requests: 503 `server_busy`. Both carry `Retry-After: 5`.
+   3. Admission (section 5): the user already has `PDF2MD_MAX_PER_USER` requests in flight: 429 `too_many_requests`; the wait queue holds `PDF2MD_MAX_QUEUED` requests: 503 `server_busy`. Both carry `Retry-After: 5`. Then the request reserves its declared size (`Content-Length`, at most the cap + 1 MiB) from the `PDF2MD_MAX_BUFFERED_BYTES` budget, or gets 503 `server_busy`; the reservation is held until the request ends.
    4. The multipart body is read into memory. The `file` field is cut off with 413 as soon as it exceeds the cap. A second `file`, a second `password`, an unknown field, a missing `file`, a password over 1024 bytes or not UTF-8: 400 `bad_request`. An empty password counts as no password.
 4. The server answers `200` with `Content-Type: application/x-ndjson; charset=utf-8` and streams events. The first line is `{"type":"accepted","bytes":N}`.
 5. While waiting for a conversion slot, `{"type":"ping"}` every 10 s.
@@ -112,6 +112,7 @@ Tests live in `crates/pdf2md-web/tests/` (`api.rs`, `auth.rs`, `limits.rs`, `str
 |---|---|---|
 | `PDF2MD_MAX_PER_USER` | 4 | New request from that user: 429 `too_many_requests`, `Retry-After: 5` |
 | `PDF2MD_MAX_QUEUED` | 32 | New request from anyone: 503 `server_busy`, `Retry-After: 5` |
+| `PDF2MD_MAX_BUFFERED_BYTES` | 1 GiB | New request whose declared size (`Content-Length`, else the cap + 1 MiB) does not fit the remaining upload memory: 503 `server_busy`, `Retry-After: 5` |
 | `PDF2MD_MAX_CONCURRENT` | 2 | Further accepted requests wait in the queue (with pings) |
 
 - Admission happens after the auth, media type and `Content-Length` checks and before the body is read, so a refused request costs no upload memory beyond what is in flight.

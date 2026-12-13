@@ -12,6 +12,12 @@ use crate::auth::AuthMode;
 /// Default per-file upload cap: 250 MiB.
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 262_144_000;
 
+/// Default cap on upload bytes held in memory server-wide: 1 GiB.
+pub const DEFAULT_MAX_BUFFERED_BYTES: u64 = 1_073_741_824;
+
+/// Allowance for multipart framing on top of the file itself.
+pub const MULTIPART_OVERHEAD: u64 = 1024 * 1024;
+
 /// Where the server learns whether App Service authentication is enabled.
 ///
 /// The platform sets `WEBSITE_AUTH_ENABLED`; it is read at request time so
@@ -47,6 +53,8 @@ pub struct Config {
     pub auth_mode: AuthMode,
     pub platform_auth: PlatformAuth,
     pub max_upload_bytes: u64,
+    /// Upload bytes held in memory across all requests (queued or converting).
+    pub max_buffered_bytes: u64,
     pub max_concurrent: usize,
     pub max_queued: usize,
     pub max_per_user: usize,
@@ -77,6 +85,7 @@ impl Config {
             auth_mode: AuthMode::None,
             platform_auth: PlatformAuth::Fixed(false),
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            max_buffered_bytes: DEFAULT_MAX_BUFFERED_BYTES,
             max_concurrent: 2,
             max_queued: 32,
             max_per_user: 4,
@@ -134,6 +143,16 @@ impl Config {
             )?,
             None => DEFAULT_MAX_UPLOAD_BYTES,
         };
+        let max_buffered_bytes = match get("PDF2MD_MAX_BUFFERED_BYTES") {
+            Some(v) => parse_num::<u64>("PDF2MD_MAX_BUFFERED_BYTES", &v)?,
+            None => DEFAULT_MAX_BUFFERED_BYTES.max(max_upload_bytes + MULTIPART_OVERHEAD),
+        };
+        if max_buffered_bytes < max_upload_bytes + MULTIPART_OVERHEAD {
+            return Err(ConfigError(format!(
+                "PDF2MD_MAX_BUFFERED_BYTES must be at least PDF2MD_MAX_UPLOAD_BYTES + 1 MiB ({}), got {max_buffered_bytes}",
+                max_upload_bytes + MULTIPART_OVERHEAD
+            )));
+        }
         let max_concurrent = match get("PDF2MD_MAX_CONCURRENT") {
             Some(v) => at_least(
                 "PDF2MD_MAX_CONCURRENT",
@@ -179,6 +198,7 @@ impl Config {
             auth_mode,
             platform_auth: PlatformAuth::FromEnv,
             max_upload_bytes,
+            max_buffered_bytes,
             max_concurrent,
             max_queued,
             max_per_user,
@@ -255,6 +275,7 @@ mod tests {
         assert_eq!(c.platform_auth, PlatformAuth::FromEnv);
         assert_eq!(c.max_upload_bytes, 262_144_000);
         assert_eq!(c.max_upload_mb(), 250);
+        assert_eq!(c.max_buffered_bytes, 1_073_741_824);
         assert_eq!(c.max_concurrent, 2);
         assert_eq!(c.max_queued, 32);
         assert_eq!(c.max_per_user, 4);
@@ -271,6 +292,7 @@ mod tests {
             ("PDF2MD_STATIC_DIR", "/srv/ui"),
             ("PDF2MD_AUTH_MODE", "none"),
             ("PDF2MD_MAX_UPLOAD_BYTES", "1000"),
+            ("PDF2MD_MAX_BUFFERED_BYTES", "5000000"),
             ("PDF2MD_MAX_CONCURRENT", "3"),
             ("PDF2MD_MAX_QUEUED", "0"),
             ("PDF2MD_MAX_PER_USER", "7"),
@@ -284,6 +306,7 @@ mod tests {
         assert_eq!(c.static_dir, PathBuf::from("/srv/ui"));
         assert_eq!(c.auth_mode, AuthMode::None);
         assert_eq!(c.max_upload_bytes, 1000);
+        assert_eq!(c.max_buffered_bytes, 5_000_000);
         assert_eq!(c.max_concurrent, 3);
         assert_eq!(c.max_queued, 0);
         assert_eq!(c.max_per_user, 7);
@@ -323,11 +346,19 @@ mod tests {
             ("PDF2MD_CONVERT_TIMEOUT_SECS", "9"),
             ("PDF2MD_ENGINE_THREADS", "0"),
             ("PDF2MD_ENGINE_THREADS", "many"),
+            ("PDF2MD_MAX_BUFFERED_BYTES", "1000"),
+            ("PDF2MD_MAX_BUFFERED_BYTES", "lots"),
         ];
         for (k, v) in cases {
             let err = cfg(&[(k, v)]).expect_err(&format!("{k}={v} should fail"));
             assert!(err.0.contains(k), "{err} should name {k}");
         }
+    }
+
+    #[test]
+    fn buffered_default_grows_with_the_upload_cap() {
+        let c = cfg(&[("PDF2MD_MAX_UPLOAD_BYTES", "2147483648")]).unwrap();
+        assert_eq!(c.max_buffered_bytes, 2_147_483_648 + MULTIPART_OVERHEAD);
     }
 
     #[test]

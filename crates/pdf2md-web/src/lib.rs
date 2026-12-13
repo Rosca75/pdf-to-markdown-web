@@ -56,10 +56,11 @@ impl AppState {
 
     /// State with an injected converter (tests).
     pub fn with_converter(config: Config, converter: Arc<dyn Converter>) -> Self {
-        let admission = Admission::new(
+        let admission = Admission::with_memory(
             config.max_concurrent,
             config.max_queued,
             config.max_per_user,
+            config.max_buffered_bytes,
         );
         Self {
             config: Arc::new(config),

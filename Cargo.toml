@@ -7,7 +7,7 @@ version = "1.0.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Rosca75/pdf-to-markdown-web"
-rust-version = "1.88"
+rust-version = "1.89"
 
 [workspace.dependencies]
 pdf_oxide = "=0.3.78"

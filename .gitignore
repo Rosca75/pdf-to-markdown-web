@@ -12,3 +12,4 @@ coverage/
 *.settings.json
 !deploy/cloudshell/pdf2md-web.settings.example.json
 testResults.xml
+.vitest/

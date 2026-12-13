@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build release bundle
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Derive version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="0.0.0-dev.${{ github.run_number }}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version: $V"
+
+      - name: Check manifest versions match the tag
+        if: github.ref_type == 'tag'
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          CARGO_V="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' Cargo.toml)"
+          NPM_V="$(node -p "require('./package.json').version")"
+          echo "tag=$V Cargo.toml=$CARGO_V package.json=$NPM_V"
+          [ "$CARGO_V" = "$V" ] || { echo "::error::Cargo.toml version $CARGO_V does not match tag $V"; exit 1; }
+          [ "$NPM_V" = "$V" ] || { echo "::error::package.json version $NPM_V does not match tag $V"; exit 1; }
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --profile ci
+      - run: npm ci
+      - run: npm test
+      - run: bash scripts/package.sh "${{ steps.version.outputs.version }}"
+      - run: bash scripts/smoke.sh "out/pdf2md-web-${{ steps.version.outputs.version }}.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            out/*.zip
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: out
+      - name: Write release notes
+        env:
+          V: ${{ needs.build.outputs.version }}
+        run: |
+          cat > notes.md <<NOTES
+          ## PDF2MD Web ${V}
+
+          | Asset | What it is |
+          |---|---|
+          | \`pdf2md-web-${V}-cloudshell.zip\` | **Deploy this.** Azure Cloud Shell bundle: the app zip, the PowerShell deployment scripts and \`README-DEPLOY.md\`. |
+          | \`pdf2md-web-${V}.zip\` | The App Service app zip alone (static Linux binary, \`startup.sh\`, the built UI). Already inside the bundle. |
+          | \`SHA256SUMS.txt\` | SHA-256 checksums of both zips. |
+
+          ### Deploy
+
+          Upload \`pdf2md-web-${V}-cloudshell.zip\` to Azure Cloud Shell (PowerShell), then follow \`README-DEPLOY.md\`:
+
+          \`\`\`powershell
+          Expand-Archive ~/pdf2md-web-${V}-cloudshell.zip -DestinationPath ~/pdf2md-web-${V}
+          \`\`\`
+
+          ### Verify the download
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt
+          \`\`\`
+          NOTES
+          cat notes.md
+      - uses: softprops/action-gh-release@v3
+        with:
+          body_path: notes.md
+          files: |
+            out/pdf2md-web-${{ needs.build.outputs.version }}-cloudshell.zip
+            out/pdf2md-web-${{ needs.build.outputs.version }}.zip
+            out/SHA256SUMS.txt

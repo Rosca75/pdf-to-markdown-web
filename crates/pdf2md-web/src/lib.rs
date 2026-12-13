@@ -29,8 +29,9 @@ pub use config::Config;
 use converter::{Converter, EngineConverter};
 use limits::Admission;
 
-/// Package version, also reported by `/healthz` and `/api/me`.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Release version reported by `/healthz` and `/api/me`: the version
+/// `scripts/package.sh` was given, else the crate version (see `build.rs`).
+pub const VERSION: &str = env!("PDF2MD_BUILD_VERSION");
 /// Commit the binary was built from (see `build.rs`).
 pub const COMMIT: &str = env!("PDF2MD_GIT_SHA");
 

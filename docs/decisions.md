@@ -69,7 +69,8 @@ list above.
 4. **Timeout handling.** On timeout the `done` line with code `timeout` is sent immediately; the conversion slot stays held until the engine has actually stopped (it checks the cancel token), so a stuck engine cannot oversubscribe the CPU.
 5. **Malformed multipart framing** (for example a missing boundary) answers 415 `unsupported_media_type`, like a non-multipart body. Non-GET/HEAD requests to static paths answer a plain 405.
 6. **Check order.** `/api/convert` checks the media type (415) and `Content-Length` (413) before admission (429/503), as listed in plan 5.4; plan 3.2 lists admission first. Rejecting an oversized declared body before admission costs nothing and never takes a queue place.
-7. **Engine panics are isolated twice:** inside `EngineConverter` (as in `jobs.rs`) and again around any `Converter` in the stream producer, so injected converters get the same `internal` mapping.
+7. **Reported version.** `/healthz` and `/api/me` report `PDF2MD_BUILD_VERSION`: the version passed to `scripts/package.sh` (through `PDF2MD_VERSION` at build time), else the crate version. CI packages prerelease versions such as `0.0.0-ci.N`, and the smoke test requires `/healthz` to match the package's `VERSION` file.
+8. **Engine panics are isolated twice:** inside `EngineConverter` (as in `jobs.rs`) and again around any `Converter` in the stream producer, so injected converters get the same `internal` mapping.
 
 ### Frontend (`src/`)
 

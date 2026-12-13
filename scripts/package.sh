@@ -35,7 +35,8 @@ if [ "$SKIP_FRONTEND" -eq 0 ]; then
 fi
 [ -f dist/index.html ] || { echo "error: dist/index.html missing; build the frontend first" >&2; exit 1; }
 
-CC_x86_64_unknown_linux_musl=musl-gcc \
+# The binary reports this version on /healthz and /api/me (see build.rs).
+PDF2MD_VERSION="$VERSION" CC_x86_64_unknown_linux_musl=musl-gcc \
   cargo build --release --locked --target "$TARGET" -p pdf2md-web
 BIN="target/$TARGET/release/pdf2md-web"
 

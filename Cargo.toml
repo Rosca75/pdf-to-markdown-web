@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pdf2md-engine", "crates/pdf-fixtures"]
+members = ["crates/pdf2md-engine", "crates/pdf-fixtures", "crates/pdf2md-web"]
 
 [workspace.package]
 version = "1.0.0"
@@ -22,6 +22,18 @@ unicode-normalization = "0.1"
 tempfile = "3"
 toml = "0.8"
 mimalloc = { version = "0.1.52", default-features = false }
+# Web server (crates/pdf2md-web)
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = "0.1"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "set-header", "limit", "trace", "request-id", "util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
+base64 = "0.22"
+bytes = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
 
 [profile.release]
 lto = "thin"

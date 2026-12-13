@@ -1,0 +1,111 @@
+# Engine source and provenance
+
+The conversion engine, the PDF fixture generator and the test corpus are
+**vendored verbatim** from the desktop application:
+
+| | |
+|---|---|
+| Source repository | https://github.com/Rosca75/pdf-to-markdown |
+| Commit | `b0552804433a9e6c953eea200c7def106aca68ca` ("Add raw/rendered Markdown toggle to the preview") |
+| Vendored paths | `crates/pdf2md-engine/`, `crates/pdf-fixtures/`, `tests/corpus/` |
+| Also copied unchanged | `docs/performance.md`, `docs/pdf_oxide-evaluation.md`, `docs/history/2026-10-13-pdf2md-desktop-design.md` (from `docs/superpowers/specs/2026-10-13-pdf2md-design.md`), `LICENSE` |
+
+## Rule
+
+**Do not edit the vendored paths.** To take upstream engine changes, re-copy
+the three paths from a newer pinned commit of the source repository with
+`git archive <commit> crates/pdf2md-engine crates/pdf-fixtures tests/corpus | tar -x`,
+update the commit above and regenerate the checksum list below:
+
+```bash
+find crates/pdf2md-engine crates/pdf-fixtures tests/corpus -type f | sort | xargs sha256sum
+```
+
+If the engine seems to need a change for the web build, record it in
+[`docs/engine-followups.md`](docs/engine-followups.md) and work around it in
+`crates/pdf2md-web` instead.
+
+CI (job `vendored-integrity`) verifies every file against this list.
+
+## SHA-256 of every vendored file
+
+<!-- sha256-begin -->
+b59c6a065f9c84e9097ff96aae7c82209f23e89d5218ac83cb284774db53f5fa  crates/pdf-fixtures/Cargo.toml
+1a894dfbedf7670dd0baaedbc5e1cd99acc07033fa153f021192328fa9af49fd  crates/pdf-fixtures/src/bin/gen-corpus.rs
+179234078d0b2598b1fae2e03d4378744092ddba11c46b6d2172b18d7b430448  crates/pdf-fixtures/src/content.rs
+6170cfaaebc1eaed91567d9520c39fde63c70252d3384a0b8f0e41f3ec5c59d3  crates/pdf-fixtures/src/corpus.rs
+3ae335a8411c59461bdab9e12d780031878d7b3648e6f8e804991d832e7a768f  crates/pdf-fixtures/src/corpus/common.rs
+0db65010d230d88326eed0f3252f83ce2d73d231fff9a82fd6c58b68a6eb1363  crates/pdf-fixtures/src/corpus/graphics.rs
+f24a514c4d7d2406d9fc48f980586e46dbbfdb08264048c658466330d48083c6  crates/pdf-fixtures/src/corpus/pages.rs
+94df6dfdd8584e7a2fa00be5ef5b3b56120523009320fd4a1b0cba611373d274  crates/pdf-fixtures/src/corpus/special.rs
+a348a7d302c15f5a5967aa6b2d86c0d8a49392c973c97cc977401eb2e98b8eb4  crates/pdf-fixtures/src/corpus/tables.rs
+b0f8d95f341af2cb7d3ea8dcac2e5f3ecdf1879f2e41f5a5c42d2a8718802402  crates/pdf-fixtures/src/corpus/text.rs
+1c5f67f7abbd5af480e1effdfa097bcc9c18255389ee6160c1697e8d759807a8  crates/pdf-fixtures/src/encryption.rs
+3368f312700da0a691ec35f5f17ecab95de5bfc2951a148477af0647adc496e4  crates/pdf-fixtures/src/fonts.rs
+f8cc546775b9e87412b82efb8793d29176e7bea56a2b715227e3478f27062549  crates/pdf-fixtures/src/large.rs
+010519fbe2879cf52378064f2bd1ed38180b334aa640262b01ae4168b11bd7b2  crates/pdf-fixtures/src/layout.rs
+00042f5545cf7b8de26e2a0e1e047aa32c585c32f152698705c2f8c5d5c0b13e  crates/pdf-fixtures/src/lib.rs
+f31815d76518ad6c263288a1059951ff3336e541184731dba0226d0280663621  crates/pdf-fixtures/src/obj.rs
+7b2f7d2bd551741069a0cc5c5065c4c6d1298580a47dfef5e5e984b63ce8aa09  crates/pdf-fixtures/src/writer.rs
+54484091be75c7db7197d9f8f8bedc4519b4d890603a874681060fab3c90c5ba  crates/pdf-fixtures/tests/corpus_open.rs
+854b63bb51746bc257d35defa0c80408d72b7f20a1df86380ba12c935bab9032  crates/pdf-fixtures/tests/large_docs.rs
+417c442bb0b21f5cc2811a4607c17ce7c22029815079da1567c5e42ada2597eb  crates/pdf2md-engine/Cargo.toml
+ee78074039e1d345d01f9105c0c6b290a088403ea1d3662eae60104bcf69e801  crates/pdf2md-engine/benches/convert.rs
+1caed21b1a33d28697e2f7c0cb060f5db54f3fb20960e91d6d089fb359c24e3e  crates/pdf2md-engine/examples/bench.rs
+4f649a6010ca2f2a69c43716386a90482b42b86903a6cfd54f4318b5f8989144  crates/pdf2md-engine/src/bin/pdf2md-cli.rs
+89fca3a56381ee67afb598f200b4c010379556e764e8c413a3baceea20d56ac4  crates/pdf2md-engine/src/classify.rs
+fbc3059e4dc6495297fde2b3224fa9bb72dc0f1930513e3507cf742df568162e  crates/pdf2md-engine/src/error.rs
+d6d335622cbea63ba39e9ec31ecf7c89b7c76e00946f70119dec24c42fd085f6  crates/pdf2md-engine/src/extract.rs
+19e2eee6b249b11fe8f59173f8a07573ea20aadd06c4b1249b9c3b36fe533623  crates/pdf2md-engine/src/flow.rs
+20dfe181f00df5d6d006f23db56565214c5b2f2bb6744fa584a84fbb402ec709  crates/pdf2md-engine/src/furniture.rs
+8bb4cd9e0dd9c9f78564e7918b699f3e6e30eef689bcdc6d58b146cf7bfd9d67  crates/pdf2md-engine/src/lib.rs
+3df5dcc052ce9140a7ce6df88b765caec3683932cd7b73a822a2fb283bc02a23  crates/pdf2md-engine/src/lines.rs
+a8f0d0516a46d99f70bbf84a84743c8047d247e80324fd724ec492015cc43c59  crates/pdf2md-engine/src/links.rs
+4c0a168fae05c833102cdaae386f6667221852e44484392d7e3c7a73e9ec3c22  crates/pdf2md-engine/src/markers.rs
+1e87593629f31ecc46d48f7c374c032d90036334da00462e0e464b8e8fe5733f  crates/pdf2md-engine/src/model.rs
+494ae54a34be4f42b8e013db0c00fbdaef7ed68becf56be5c5f91cbd297b2daa  crates/pdf2md-engine/src/normalize.rs
+45a930e67c9ac184cf5664d2590e313b5871e89b01a9acf0e076a5461dc1cd3b  crates/pdf2md-engine/src/order.rs
+5cfb44080ef2b437a01df0ae0a692088880e95705b210353b01cb89b9bcfc518  crates/pdf2md-engine/src/pipeline.rs
+5bcfd5590166bbdef77db30cbdb202350d0cf8e70e5c26ca737726e1e14d1e90  crates/pdf2md-engine/src/render.rs
+69768ae6a4ea320c90d658aa0d91932570eec46f258875745cad1bda320b6290  crates/pdf2md-engine/src/segment.rs
+d3f5e02fc672ecd3636496394b65acf3a647f63956dfba2656dc2154068883b4  crates/pdf2md-engine/src/stats.rs
+fdde828f2bc4c48a3c0544408f01fe88e78517126a6e43a744721fc48536ddd7  crates/pdf2md-engine/src/tables.rs
+aacb12b707ac5c8f3365c5668578a21478cf256168491bbe711d42b80c2f9964  crates/pdf2md-engine/tests/corpus.rs
+bb94c9e7240ba0873d33158b31a6f2938ab05955700f7e168c574746006cfba6  crates/pdf2md-engine/tests/parallel.rs
+49dc33b0b9f4af8f7fe43a883938c415c1f3b054a330d5db47ca3b762ca0b23c  crates/pdf2md-engine/tests/performance.rs
+5be2e4cab6f157499e399473048be569e77b359126761194cf9cf55d499d489e  tests/corpus/basic_structure.pdf
+632dd0dbe26ce298344b96fd8797979ff2ad3af82493f62852584e749928b1cc  tests/corpus/blank_pages.pdf
+ea8f0547547ce10a2efff0381f16eb5b6604621f06c3ef4f7b2f9abe19a97a08  tests/corpus/code_block.pdf
+6137fd539708472a4e886c6beee318c38cea1e7aa882c710c03c3e391ae38c1d  tests/corpus/corrupt_stream.pdf
+d9071d9647d49870fb4e7dc5648f8f50ecd904140cccb48174e7ca7e6c16d6d9  tests/corpus/emphasis.pdf
+0819e6d9becf6bba36e4e48f3bc3f093f3a40a97274660ba95b5bc1fe5323269  tests/corpus/encodings.pdf
+53a24a45172cf5fb53bcdd46ea51bcc15fd422a1904a61b4bba7f21c0199073f  tests/corpus/encrypted_aes128.pdf
+353d5db52f62de7ee23f754a83340946cf1d41c970d8612d5120163b69120aa5  tests/corpus/encrypted_owner_only.pdf
+2a0aaf229b66ef0c5269f4d48c13d339bbf5f4e54685553f3435688829ec4219  tests/corpus/encrypted_user_password.pdf
+6cf4320b4e2385bc4a58e69448f4926dfe7471ba745c65a1d2a6cd0d120ecc25  tests/corpus/fake_bold_overprint.pdf
+620a548145da56759d8352353620c01300dd5dec17502b5d30e164de7a5aff2a  tests/corpus/headers_footers.pdf
+dc4de1b9a77ad3cf74a0a8b457a2ce8eaab4ba529900e73f62aaff596dd3bcc0  tests/corpus/incremental_update.pdf
+491d5de915246ad7ae0c47de15b7b0160ae894a30c49c47b8ff114e9d847d0af  tests/corpus/ligatures.pdf
+02f0b4d708a185715d4c8c11652490e34549fd17f7d4a8492999b312657db483  tests/corpus/links.pdf
+fb043ac01c6e3c4c6b80da23dd7063c4f757dee6d23c4b40619abb32eb10ab1f  tests/corpus/lists.pdf
+6f93262cde242b1cd900cbd0fa1fd9e28764e44b9cd3e87d1b8cd070fc6c5b33  tests/corpus/malformed_bad_xref.pdf
+1020f613e5ab1409a414116bcb50a6547d9b68f441c833c3a79060d1dd0c593d  tests/corpus/malformed_garbage_prefix.pdf
+7201a25c554d16c0dbfe6bd8a891c5a2ea02ff43900630ad97cd91a1529015c3  tests/corpus/malformed_no_eof.pdf
+3aab132b38ef1e3068e658d8f1235a763b8ad43658d01ab7cad9a4889e838561  tests/corpus/malformed_truncated.pdf
+481b7ab689224588a6aa66294cdd2cde3d36348fb599a5d485c17433cd338cad  tests/corpus/manifest.toml
+59455851bc01e0564b63181391e390baa1ce8b9e2c21d88c01201eee9ed39ff7  tests/corpus/margin_jumps.pdf
+86eefeada56b31bfb6b09d34dbda896172530c758196d6752709db2bff2228a1  tests/corpus/markdown_specials.pdf
+e87cbefa95eb0da7a9453569491550f7014855e75f117f02cefaf70c424a53ee  tests/corpus/mixed_graphics.pdf
+02999e23941bd82bcd73274dc5002511c3d6b43b7ba99e5a350a041a335ac9db  tests/corpus/not_a_pdf.pdf
+2e45ec8f0653884fc47719169dcf7c5b872c42f4992770ba47896be5385435de  tests/corpus/object_streams.pdf
+836a480cf8abcba1ac2a84c477a503ea28d49fc4475ed2b04f44b777891b5eb0  tests/corpus/ocr_invisible_text.pdf
+34a6fbe05124abde01f09c84a08edd1a8f9dd3e3f9fec61d0575aedb30170382  tests/corpus/rotated_margin_text.pdf
+213cec59101b7f72f52d3e8ab5121c629dba59e861920cf677492bc12604b1ab  tests/corpus/scanned_image_only.pdf
+de06dad527e6cc1ebe3921fa1e2f77da94b520e657ff97a1dde76be51704487d  tests/corpus/split_across_pages.pdf
+205451e1509c8d9f139306f62919d2704d5a5115c30da38e051e9ba8b0e106c4  tests/corpus/table_ruled.pdf
+c9143e845cb3bb21d3d3f9dcdfa1a3cd6e4bfb2cc6d421c9c9f4d06c1c0cd2fc  tests/corpus/table_unruled.pdf
+f89fc64efe875a46645ff37511021c509db2db037465017b7b23a78d4ee9b202  tests/corpus/title_page.pdf
+6bb2f83e806d41973f60c0ebcca7a5054f387d8f27bc71a16fc7837a2ebbf015  tests/corpus/tj_kerning.pdf
+b07ad9308654c594ff490169db465082bd8f8e6f677cc2c343c5bb67462896b4  tests/corpus/two_columns.pdf
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tests/corpus/zero_bytes.pdf
+<!-- sha256-end -->

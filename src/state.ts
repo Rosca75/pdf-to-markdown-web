@@ -1,10 +1,11 @@
 /**
- * Pure application state: no DOM, no Tauri. Every transition takes the
+ * Pure application state: no DOM, no network. Every transition takes the
  * previous state and returns a new one, so it can be tested in isolation.
  */
 
 export type Status =
   | { kind: "queued" }
+  | { kind: "uploading"; sent: number; total: number }
   | { kind: "extracting"; done: number; total: number }
   | { kind: "ready"; warnings: string[] }
   | { kind: "password"; wrong: boolean }
@@ -12,8 +13,11 @@ export type Status =
 
 export interface FileItem {
   id: string;
-  path: string;
+  /** Duplicate-detection key: name, size and last-modified time. */
+  key: string;
   name: string;
+  /** Size in bytes. */
+  size: number;
   /** Page count, once the engine has reported it. */
   pages: number | null;
   status: Status;
@@ -37,7 +41,8 @@ export interface Notice {
 export interface SavedFile {
   id: string;
   name: string;
-  path: string;
+  /** Downloaded file name, for example `report.md`. */
+  output: string;
 }
 export interface FailedFile {
   id: string;
@@ -45,7 +50,8 @@ export interface FailedFile {
   error: string;
 }
 export interface SaveSummary {
-  dir: string;
+  /** ZIP name when several files were downloaded together, else null. */
+  archive: string | null;
   saved: SavedFile[];
   failed: FailedFile[];
 }
@@ -86,17 +92,30 @@ export function fileName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-export function isPdfPath(path: string): boolean {
-  return /\.pdf$/i.test(path.trim());
+export function isPdfName(name: string): boolean {
+  return /\.pdf$/i.test(name.trim());
+}
+
+/** What the browser tells us about a chosen file. */
+export interface FileInfo {
+  name: string;
+  size: number;
+  lastModified: number;
 }
 
 /** Key used to detect the same file added twice. */
-export function pathKey(path: string): string {
-  const unified = path.trim().replace(/\\/g, "/");
-  // Windows paths are case-insensitive; POSIX ones are not.
-  return /^[a-z]:\//i.test(unified) || unified.startsWith("//")
-    ? unified.toLowerCase()
-    : unified;
+export function fileKey(f: FileInfo): string {
+  return `${f.name}\0${f.size}\0${f.lastModified}`;
+}
+
+/** Client-side wording for a PDF over the upload limit (section 6.7). */
+export function tooLargeError(maxBytes: number): { code: string; message: string; hint: string } {
+  const mb = Math.floor(maxBytes / 1_048_576);
+  return {
+    code: "too_large",
+    message: `This PDF is larger than the ${mb} MB upload limit.`,
+    hint: "Split or compress the PDF, then add it again.",
+  };
 }
 
 export function findFile(state: State, id: string | null): FileItem | undefined {
@@ -126,12 +145,21 @@ export function percentOf(file: FileItem): number | null {
   return null;
 }
 
+/** Upload percentage (0-100) while uploading, or null. */
+export function uploadPercentOf(file: FileItem): number | null {
+  const s = file.status;
+  if (s.kind === "uploading" && s.total > 0) {
+    return Math.min(100, Math.floor((s.sent / s.total) * 100));
+  }
+  return null;
+}
+
 export interface Overall {
-  /** Files still queued or extracting. */
+  /** Files still queued, uploading or extracting. */
   active: number;
   /** Files that are ready. */
   ready: number;
-  /** Files that count toward the bar (queued, extracting, ready). */
+  /** Files that count toward the bar (queued, uploading, extracting, ready). */
   tracked: number;
   pagesDone: number;
   pagesTotal: number;
@@ -147,7 +175,7 @@ export function overallProgress(state: State): Overall {
   let pagesTotal = 0;
   for (const f of state.files) {
     const s = f.status;
-    if (s.kind === "queued") {
+    if (s.kind === "queued" || s.kind === "uploading") {
       active++;
       tracked++;
     } else if (s.kind === "extracting") {
@@ -182,33 +210,37 @@ function list(names: string[], max = 3): string {
 }
 
 /**
- * Add files by absolute path. Non-PDFs are rejected with a notice naming them;
- * paths already in the list (or repeated within `paths`) are ignored.
+ * Add files chosen in the browser. Non-PDFs are rejected with a notice naming
+ * them; files already in the list (or repeated within `files`) are ignored.
+ * A PDF over `maxBytes` is added as failed so the user sees why.
  */
-export function addPaths(
+export function addFiles(
   state: State,
-  paths: string[],
+  files: FileInfo[],
   newId: () => string,
+  maxBytes: number,
 ): AddResult {
-  const seen = new Set(state.files.map((f) => pathKey(f.path)));
+  const seen = new Set(state.files.map((f) => f.key));
   const added: FileItem[] = [];
   const rejected: string[] = [];
-  for (const raw of paths) {
-    const path = raw.trim();
-    if (!path) continue;
-    if (!isPdfPath(path)) {
-      rejected.push(fileName(path));
+  for (const f of files) {
+    const name = fileName(f.name);
+    if (!name.trim()) continue;
+    if (!isPdfName(name)) {
+      rejected.push(name);
       continue;
     }
-    const key = pathKey(path);
+    const key = fileKey(f);
     if (seen.has(key)) continue;
     seen.add(key);
+    const tooLarge = f.size > maxBytes;
     added.push({
       id: newId(),
-      path,
-      name: fileName(path),
+      key,
+      name,
+      size: f.size,
       pages: null,
-      status: { kind: "queued" },
+      status: tooLarge ? { kind: "error", ...tooLargeError(maxBytes) } : { kind: "queued" },
     });
   }
 
@@ -280,6 +312,39 @@ export function clearAll(state: State): State {
   };
 }
 
+/** The upload of a queued file has started. */
+export function uploadStarted(state: State, id: string): State {
+  const file = findFile(state, id);
+  if (!file || file.status.kind !== "queued") return state;
+  return updateFile(state, id, { status: { kind: "uploading", sent: 0, total: file.size } });
+}
+
+/** Upload progress for one file. Never moves backwards for the same total. */
+export function uploadProgress(state: State, id: string, sent: number, total: number): State {
+  const file = findFile(state, id);
+  if (!file || file.status.kind !== "uploading") return state;
+  const prev = file.status;
+  const nextSent = prev.total === total ? Math.max(prev.sent, sent) : sent;
+  if (nextSent === prev.sent && total === prev.total) return state;
+  return updateFile(state, id, { status: { kind: "uploading", sent: nextSent, total } });
+}
+
+/** The server has the whole file; it waits for a conversion slot. */
+export function uploadAccepted(state: State, id: string): State {
+  const file = findFile(state, id);
+  if (!file || file.status.kind !== "uploading") return state;
+  return updateFile(state, id, { status: { kind: "queued" } });
+}
+
+/** The server was busy: the file goes back to the queue to be sent again. */
+export function requeued(state: State, id: string): State {
+  const file = findFile(state, id);
+  if (!file) return state;
+  const k = file.status.kind;
+  if (k !== "uploading" && k !== "extracting") return state;
+  return updateFile(state, id, { status: { kind: "queued" } });
+}
+
 /** Engine progress for one file. Ignored for unknown or finished files. */
 export function progressed(
   state: State,
@@ -289,7 +354,8 @@ export function progressed(
 ): State {
   const file = findFile(state, id);
   if (!file) return state;
-  if (file.status.kind !== "queued" && file.status.kind !== "extracting") return state;
+  const k = file.status.kind;
+  if (k !== "queued" && k !== "uploading" && k !== "extracting") return state;
   const prev = file.status.kind === "extracting" ? file.status : null;
   // Events can arrive slightly out of order; never move backwards.
   const nextDone = prev && prev.total === total ? Math.max(prev.done, done) : done;
@@ -340,16 +406,14 @@ export function finished(state: State, e: DonePayload): State {
   return next;
 }
 
-/** The user submitted a password: the file goes back to extracting. */
+/** The user submitted a password: the file is queued to be uploaded again. */
 export function retryWithPassword(state: State, id: string): State {
   const file = findFile(state, id);
   if (!file || file.status.kind !== "password") return state;
-  return updateFile(state, id, {
-    status: { kind: "extracting", done: 0, total: file.pages ?? 0 },
-  });
+  return updateFile(state, id, { status: { kind: "queued" } });
 }
 
-/** The backend refused to start extraction (IPC failure). */
+/** The conversion could not be started. */
 export function extractFailed(state: State, id: string, message: string): State {
   return finished(state, {
     id,
@@ -357,7 +421,7 @@ export function extractFailed(state: State, id: string, message: string): State 
     error: {
       code: "internal",
       message,
-      hint: "Remove the file and add it again. If this keeps happening, restart PDF2MD.",
+      hint: "Remove the file and add it again. If this keeps happening, reload the page.",
     },
   });
 }

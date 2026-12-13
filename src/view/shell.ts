@@ -3,6 +3,10 @@ import { mustFind } from "./dom";
 /** Handles to the static skeleton; views patch these in place. */
 export interface Refs {
   root: HTMLElement;
+  user: HTMLElement;
+  userName: HTMLElement;
+  signOut: HTMLAnchorElement;
+  fileInput: HTMLInputElement;
   dropzone: HTMLElement;
   dropTitle: HTMLElement;
   dropSub: HTMLElement;
@@ -49,11 +53,13 @@ const TEMPLATE = `
       <path d="M11 24v-7l2.5 3.5L16 17v7M18 17v7h1.2a3.5 3.5 0 0 0 0-7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
     <h1>PDF2MD</h1>
-    <p class="tagline">PDF in, Markdown out. Your files never leave this computer.</p>
+    <p class="tagline">PDF in, Markdown out. Files are converted in memory and never stored.</p>
+    <div id="user" class="user" hidden><span id="user-name" class="user-name"></span><a id="sign-out" class="link-btn" href="/.auth/logout" hidden>Sign out</a></div>
   </header>
 
   <main class="panels">
     <section class="panel panel-input" aria-label="Files">
+      <input id="file-input" type="file" accept=".pdf,application/pdf" multiple hidden>
       <div id="dropzone" class="dropzone" role="button" tabindex="0"
            aria-label="Add PDF files. Press Enter or Space to browse, or drop files here.">
         <svg class="dz-glyph" viewBox="0 0 64 64" width="56" height="56" aria-hidden="true" focusable="false">
@@ -130,6 +136,10 @@ export function buildShell(root: HTMLElement): Refs {
   const f = <T extends Element>(sel: string) => mustFind<T>(root, sel);
   return {
     root,
+    user: f("#user"),
+    userName: f("#user-name"),
+    signOut: f("#sign-out"),
+    fileInput: f("#file-input"),
     dropzone: f("#dropzone"),
     dropTitle: f("#dz-title"),
     dropSub: f("#dz-sub"),

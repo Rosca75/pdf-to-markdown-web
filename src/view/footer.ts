@@ -6,21 +6,24 @@ export function summaryText(r: SaveSummary): string {
   const saved = r.saved.length;
   const failed = r.failed.length;
   if (saved === 0) {
-    return `Nothing was saved: ${plural(failed, "file", "files")} could not be written.`;
+    return `Nothing was downloaded: ${plural(failed, "file", "files")} could not be prepared.`;
   }
-  const head = `${plural(saved, "file", "files")} saved to ${r.dir}`;
+  const head =
+    saved === 1 && r.archive === null
+      ? `${r.saved[0].output} downloaded`
+      : `${plural(saved, "file", "files")} downloaded as ${r.archive ?? ""}`;
   return failed > 0 ? `${head}. ${failed} failed.` : head;
 }
 
 export function convertHint(s: State): string {
-  if (s.saving) return "Saving…";
+  if (s.saving) return "Preparing download…";
   if (s.files.length === 0) return "Add a PDF to enable conversion.";
   if (readyFiles(s).length === 0) return "Waiting for a file to finish extracting.";
   return "";
 }
 
 function statusText(s: State): string {
-  if (s.saving) return "Saving…";
+  if (s.saving) return "Preparing download…";
   const total = s.files.length;
   if (total === 0) return "No files yet";
   const ready = readyFiles(s).length;
@@ -61,7 +64,7 @@ export function renderFooter(r: Refs, s: State): void {
   r.resultSavedList.replaceChildren(
     ...res.saved.map((f) => {
       const li = el("li");
-      li.textContent = f.path;
+      li.textContent = f.output;
       return li;
     }),
   );

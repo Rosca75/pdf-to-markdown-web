@@ -1,78 +1,106 @@
+import { strFromU8, unzipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Api, DragEvent, DonePayload, ProgressPayload, SaveOutcome } from "./api";
-import { mount, summarize, type App } from "./app";
+import type { Api, ConvertHandlers, ConvertResult, DonePayload, Me } from "./api";
+import { MAX_RETRIES, mount, NO_TEXT_YET, type App } from "./app";
+import { fileKey } from "./state";
 import { PREVIEW_LIMIT, truncatePreview } from "./view/preview";
 
 /* ---------- harness ---------- */
+
+interface Call {
+  /** Id of the file this upload is for (looked up when `convert` is called). */
+  id: string;
+  file: File;
+  password: string | undefined;
+  h: ConvertHandlers;
+  abort: ReturnType<typeof vi.fn>;
+}
 
 interface Harness {
   app: App;
   root: HTMLElement;
   api: ReturnType<typeof makeApi>["api"];
-  store: Map<string, string>;
+  calls: Call[];
   copy: ReturnType<typeof vi.fn>;
-  progress(p: ProgressPayload): void;
-  done(d: DonePayload): void;
-  drag(e: DragEvent): void;
+  download: ReturnType<typeof vi.fn<(blob: Blob, name: string) => void>>;
+  /** The latest upload for a file id. */
+  call(id: string): Call;
+  progress(id: string, done: number, total: number): void;
+  /** Terminal event; a successful one carries `# Markdown of <id>` unless `md` is given. */
+  done(d: DonePayload, md?: string): void;
 }
 
-function makeApi() {
-  const handlers: {
-    progress?: (p: ProgressPayload) => void;
-    done?: (d: DonePayload) => void;
-    drag?: (e: DragEvent) => void;
-  } = {};
+const ME: Me = {
+  version: "1.0.0",
+  commit: "abc1234",
+  authMode: "easyauth",
+  user: { name: "Test User", upn: "test.user@example.com" },
+  limits: { maxUploadBytes: 2_000_000, maxParallelUploads: 2, convertTimeoutSecs: 300 },
+  signOutUrl: "/.auth/logout",
+};
+
+const ANON: Me = { ...ME, authMode: "none", user: null, signOutUrl: null };
+
+const NOW = new Date(2026, 11, 13, 10, 15, 0);
+
+function makeApi(me: Me, calls: Call[], idOf: (file: File) => string) {
   const api = {
-    pickPdfs: vi.fn<Api["pickPdfs"]>(async () => []),
-    pickFolder: vi.fn<Api["pickFolder"]>(async () => null),
-    extract: vi.fn<Api["extract"]>(async () => undefined),
-    getMarkdown: vi.fn<Api["getMarkdown"]>(async (id) => `# Markdown of ${id}`),
-    remove: vi.fn<Api["remove"]>(async () => undefined),
-    saveAll: vi.fn<Api["saveAll"]>(async (_dir, items) =>
-      items.map((i): SaveOutcome => ({ id: i.id, path: `OUT\\${i.name.replace(/\.pdf$/i, ".md")}` })),
-    ),
-    onProgress: vi.fn<Api["onProgress"]>(async (cb) => {
-      handlers.progress = cb;
-      return () => undefined;
-    }),
-    onDone: vi.fn<Api["onDone"]>(async (cb) => {
-      handlers.done = cb;
-      return () => undefined;
-    }),
-    onDragDrop: vi.fn<Api["onDragDrop"]>(async (cb) => {
-      handlers.drag = cb;
-      return () => undefined;
+    me: vi.fn<Api["me"]>(async () => me),
+    convert: vi.fn<Api["convert"]>((file, password, h) => {
+      const abort = vi.fn();
+      calls.push({ id: idOf(file), file, password, h, abort });
+      return { abort };
     }),
   };
-  return { api, handlers };
+  return { api };
 }
 
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
 let current: Harness | null = null;
 
-async function setup(): Promise<Harness> {
+async function setup(opts: { me?: Me } = {}): Promise<Harness> {
   const root = document.createElement("div");
   document.body.append(root);
-  const { api, handlers } = makeApi();
-  const data = new Map<string, string>();
+  const calls: Call[] = [];
+  let app: App | null = null;
+  const idOf = (file: File) => {
+    const key = fileKey(file);
+    const f = app?.store.get().files.find((x) => x.key === key && x.status.kind === "uploading");
+    return f?.id ?? "?";
+  };
+  const { api } = makeApi(opts.me ?? ME, calls, idOf);
   const copy = vi.fn(async () => undefined);
+  const download = vi.fn<(blob: Blob, name: string) => void>();
   let n = 0;
-  const app = await mount(root, {
+  app = await mount(root, {
     api,
-    storage: { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v) },
+    me: opts.me ?? ME,
     newId: () => `id${++n}`,
     copy,
+    now: () => NOW,
+    download,
   });
+  const mounted = app;
+  const callFor = (id: string): Call => {
+    const found = [...calls].reverse().find((c) => c.id === id);
+    if (!found) throw new Error(`no convert call for ${id}`);
+    return found;
+  };
   const h: Harness = {
-    app,
+    app: mounted,
     root,
     api,
-    store: data,
+    calls,
     copy,
-    progress: (p) => handlers.progress?.(p),
-    done: (d) => handlers.done?.(d),
-    drag: (e) => handlers.drag?.(e),
+    download,
+    call: callFor,
+    progress: (id, done, total) => callFor(id).h.onProgress(done, total),
+    done: (d, md) => {
+      const { id, ...rest } = d;
+      const result: ConvertResult = rest;
+      callFor(id).h.onDone(result, d.ok ? (md ?? `# Markdown of ${id}`) : undefined);
+    },
   };
   current = h;
   return h;
@@ -82,6 +110,7 @@ afterEach(() => {
   current?.app.dispose();
   current?.root.remove();
   current = null;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -96,14 +125,41 @@ const apiOf = (h: Harness) => h.api;
 
 const convertBtn = (h: Harness) => q<HTMLButtonElement>(h, "#convert");
 const rows = (h: Harness) => qa(h, "#files > li");
+const chips = (h: Harness) => rows(h).map((li) => li.querySelector(".chip")?.textContent);
 
-async function addViaDialog(h: Harness, ...paths: string[]) {
-  apiOf(h).pickPdfs.mockResolvedValueOnce(paths);
-  q(h, "#dropzone").click();
-  await flush();
+/** A PDF-named File; the same name and options give the same duplicate key. */
+function pdf(name: string, opts: { size?: number; lastModified?: number } = {}): File {
+  const body = opts.size === undefined ? `%PDF-1.7 ${name}` : new Uint8Array(opts.size);
+  return new File([body], name, { type: "application/pdf", lastModified: opts.lastModified ?? 1 });
+}
+
+const asFile = (f: string | File) => (typeof f === "string" ? pdf(f) : f);
+
+/** Choose files through the hidden file input, as the browser does after a click. */
+async function addViaInput(h: Harness, ...files: (string | File)[]) {
+  const input = q<HTMLInputElement>(h, "#file-input");
+  Object.defineProperty(input, "files", { value: files.map(asFile), configurable: true });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/** A window-level HTML5 drag event carrying files. */
+function dragEvent(type: string, files: (string | File)[] = [], types = ["Files"]): Event {
+  const ev = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, "dataTransfer", {
+    value: { types, files: files.map(asFile), dropEffect: "none" },
+  });
+  return ev;
+}
+
+function drop(...files: (string | File)[]) {
+  window.dispatchEvent(dragEvent("drop", files));
 }
 
 const okDone = (id: string, pages = 3): DonePayload => ({ id, ok: true, pages, warnings: [] });
+
+async function readBlob(blob: Blob): Promise<Uint8Array> {
+  return new Uint8Array(await blob.arrayBuffer());
+}
 
 /* ---------- tests ---------- */
 
@@ -124,68 +180,245 @@ describe("welcome state", () => {
     expect(dz.getAttribute("role")).toBe("button");
     expect(dz.classList.contains("is-compact")).toBe(false);
   });
+
+  it("shows the web tagline", async () => {
+    const h = await setup();
+    expect(text(h, ".tagline")).toBe("PDF in, Markdown out. Files are converted in memory and never stored.");
+  });
+
+  it("has a hidden PDF file input that accepts several files", async () => {
+    const h = await setup();
+    const input = q<HTMLInputElement>(h, "#file-input");
+    expect(input.type).toBe("file");
+    expect(input.accept).toBe(".pdf,application/pdf");
+    expect(input.multiple).toBe(true);
+    expect(input.hidden).toBe(true);
+  });
+});
+
+describe("user badge", () => {
+  it("shows the signed-in name and a Sign out link", async () => {
+    const h = await setup();
+    expect(q(h, "#user").hidden).toBe(false);
+    expect(text(h, "#user-name")).toBe("Test User");
+    const link = q<HTMLAnchorElement>(h, "#sign-out");
+    expect(link.hidden).toBe(false);
+    expect(link.textContent).toBe("Sign out");
+    expect(link.getAttribute("href")).toBe("/.auth/logout");
+  });
+
+  it("shows Anonymous without a link in interim mode", async () => {
+    const h = await setup({ me: ANON });
+    expect(q(h, "#user").hidden).toBe(false);
+    expect(text(h, "#user-name")).toBe("Anonymous");
+    expect(q(h, "#sign-out").hidden).toBe(true);
+  });
+
+  it("uses the sign-out address from the server", async () => {
+    const h = await setup({ me: { ...ME, signOutUrl: "/.auth/logout?post_logout_redirect_uri=/" } });
+    expect(q(h, "#sign-out").getAttribute("href")).toBe("/.auth/logout?post_logout_redirect_uri=/");
+  });
 });
 
 describe("adding files", () => {
-  it("opens the native dialog on click and starts extraction for each file", async () => {
+  it("opens the file chooser on click and uploads each file", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\docs\\a.pdf", "C:\\docs\\b.pdf");
-    expect(apiOf(h).pickPdfs).toHaveBeenCalledTimes(1);
-    expect(apiOf(h).extract).toHaveBeenCalledTimes(2);
-    expect(apiOf(h).extract).toHaveBeenCalledWith("id1", "C:\\docs\\a.pdf", undefined);
-    expect(apiOf(h).extract).toHaveBeenCalledWith("id2", "C:\\docs\\b.pdf", undefined);
+    const click = vi.spyOn(q<HTMLInputElement>(h, "#file-input"), "click");
+    q(h, "#dropzone").click();
+    expect(click).toHaveBeenCalledTimes(1);
+    await addViaInput(h, "a.pdf", "b.pdf");
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(2);
+    expect(h.calls.map((c) => [c.id, c.file.name, c.password])).toEqual([
+      ["id1", "a.pdf", undefined],
+      ["id2", "b.pdf", undefined],
+    ]);
     expect(rows(h).map((li) => li.querySelector(".file-name")?.textContent)).toEqual(["a.pdf", "b.pdf"]);
-    expect(rows(h).map((li) => li.querySelector(".chip")?.textContent)).toEqual(["Queued", "Queued"]);
+    expect(chips(h)).toEqual(["Uploading 0%", "Uploading 0%"]);
     expect(q(h, "#dropzone").classList.contains("is-compact")).toBe(true);
   });
 
-  it.each(["Enter", " "])("opens the dialog with the %j key", async (key) => {
+  it.each(["Enter", " "])("opens the file chooser with the %j key", async (key) => {
     const h = await setup();
+    const click = vi.spyOn(q<HTMLInputElement>(h, "#file-input"), "click");
     const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
     q(h, "#dropzone").dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true);
-    expect(apiOf(h).pickPdfs).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
   });
 
-  it("does nothing when the dialog is cancelled", async () => {
+  it("does nothing when the chooser is cancelled", async () => {
     const h = await setup();
-    await addViaDialog(h);
+    await addViaInput(h);
     expect(rows(h)).toHaveLength(0);
-    expect(apiOf(h).extract).not.toHaveBeenCalled();
+    expect(apiOf(h).convert).not.toHaveBeenCalled();
   });
 
-  it("ignores a path that is already in the list", async () => {
+  it("ignores a file that is already in the list", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf");
     expect(rows(h)).toHaveLength(2);
-    expect(apiOf(h).extract).toHaveBeenCalledTimes(2);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(2);
   });
 
-  it("shows an actionable message when the dialog fails", async () => {
+  it("resets the input so the same file can be added again after removal", async () => {
     const h = await setup();
-    apiOf(h).pickPdfs.mockRejectedValueOnce("denied");
-    q(h, "#dropzone").click();
-    await flush();
-    expect(q(h, "#notice").hidden).toBe(false);
-    expect(text(h, "#notice-text")).toContain("denied");
+    const input = q<HTMLInputElement>(h, "#file-input");
+    const value = vi.spyOn(input, "value", "set");
+    await addViaInput(h, "a.pdf");
+    expect(value).toHaveBeenCalledWith("");
+    q<HTMLButtonElement>(h, ".file-remove").click();
+    await addViaInput(h, "a.pdf");
+    expect(rows(h)).toHaveLength(1);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(2);
   });
 
-  it("marks a file as failed when the backend refuses to start", async () => {
+  it("marks a file as failed when the upload is interrupted", async () => {
     const h = await setup();
-    apiOf(h).extract.mockRejectedValueOnce("ipc down");
-    await addViaDialog(h, "C:\\a.pdf");
-    await flush();
+    await addViaInput(h, "a.pdf");
+    h.done({
+      id: "id1",
+      ok: false,
+      error: {
+        code: "upload_failed",
+        message: "The upload was interrupted.",
+        hint: "Check your connection, then remove the file and add it again.",
+      },
+    });
     expect(rows(h)[0].dataset.status).toBe("error");
-    expect(rows(h)[0].textContent).toContain("ipc down");
+    expect(rows(h)[0].textContent).toContain("The upload was interrupted.");
+  });
+
+  it("adds a file over the upload limit as failed and never uploads it", async () => {
+    const h = await setup();
+    await addViaInput(h, pdf("big.pdf", { size: 2_000_001 }));
+    expect(apiOf(h).convert).not.toHaveBeenCalled();
+    const li = rows(h)[0];
+    expect(li.dataset.status).toBe("error");
+    expect(li.querySelector(".chip")?.textContent).toBe("Failed");
+    expect(li.querySelector(".file-error")?.textContent).toBe("This PDF is larger than the 1 MB upload limit.");
+    expect(li.querySelector(".file-hint")?.textContent).toBe("Split or compress the PDF, then add it again.");
+  });
+
+  it("shows name and size as the row tooltip", async () => {
+    const h = await setup();
+    await addViaInput(h, pdf("report.pdf", { size: 1536 }));
+    expect(rows(h)[0].querySelector(".file-main")?.getAttribute("title")).toBe("report.pdf · 1.5 KB");
+  });
+});
+
+describe("upload scheduling", () => {
+  it("runs at most two uploads at once and starts the next when one finishes", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf", "b.pdf", "c.pdf");
+    expect(h.calls.map((c) => c.id)).toEqual(["id1", "id2"]);
+    expect(chips(h)[2]).toBe("Queued");
+    h.done(okDone("id1"));
+    expect(h.calls.map((c) => c.id)).toEqual(["id1", "id2", "id3"]);
+    expect(chips(h)[2]).toBe("Uploading 0%");
+  });
+
+  it("keeps a slot busy while the server has the file", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf", "b.pdf", "c.pdf");
+    h.call("id1").h.onAccepted();
+    h.progress("id2", 1, 3);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(2);
+  });
+
+  it("honours a lower server limit", async () => {
+    const h = await setup({ me: { ...ME, limits: { ...ME.limits, maxParallelUploads: 1 } } });
+    await addViaInput(h, "a.pdf", "b.pdf");
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(1);
+    h.done({ id: "id1", ok: false, error: { code: "corrupt", message: "m", hint: "h" } });
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(2);
+  });
+
+  it("a removed upload frees its slot", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf", "b.pdf", "c.pdf");
+    q<HTMLButtonElement>(h, "li[data-id=id1] .file-remove").click();
+    expect(h.call("id1").abort).toHaveBeenCalledTimes(1);
+    expect(h.calls.map((c) => c.id)).toEqual(["id1", "id2", "id3"]);
+  });
+
+  it("retries a busy answer after the delay the server asks for", async () => {
+    vi.useFakeTimers();
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    h.call("id1").h.onRetry(5000);
+    expect(chips(h)).toEqual(["Queued"]);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(4999);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(2);
+    expect(chips(h)).toEqual(["Uploading 0%"]);
+    h.done(okDone("id1"));
+    expect(rows(h)[0].dataset.status).toBe("ready");
+  });
+
+  it("lets other files use the slot while one waits to retry", async () => {
+    vi.useFakeTimers();
+    const h = await setup({ me: { ...ME, limits: { ...ME.limits, maxParallelUploads: 1 } } });
+    await addViaInput(h, "a.pdf", "b.pdf");
+    h.call("id1").h.onRetry(5000);
+    expect(h.calls.map((c) => c.id)).toEqual(["id1", "id2"]);
+    h.done(okDone("id2"));
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(5000);
+    expect(h.calls.map((c) => c.id)).toEqual(["id1", "id2", "id1"]);
+  });
+
+  it("gives up with server_busy after too many busy answers in a row", async () => {
+    vi.useFakeTimers();
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    for (let i = 0; i < MAX_RETRIES; i++) {
+      h.call("id1").h.onRetry(1000);
+      vi.advanceTimersByTime(1000);
+    }
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(MAX_RETRIES + 1);
+    h.call("id1").h.onRetry(1000);
+    vi.advanceTimersByTime(60_000);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(MAX_RETRIES + 1);
+    const li = rows(h)[0];
+    expect(li.dataset.status).toBe("error");
+    expect(li.querySelector(".file-error")?.textContent).toBe("The server is busy converting other files.");
+    expect(li.querySelector(".file-hint")?.textContent).toBe(
+      "Wait a minute, then remove the file and add it again.",
+    );
+  });
+
+  it("an accepted upload resets the busy counter", async () => {
+    vi.useFakeTimers();
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    for (let i = 0; i < MAX_RETRIES; i++) {
+      h.call("id1").h.onRetry(1000);
+      vi.advanceTimersByTime(1000);
+    }
+    h.call("id1").h.onAccepted();
+    h.call("id1").h.onRetry(1000);
+    expect(rows(h)[0].dataset.status).toBe("queued");
+  });
+
+  it("a file removed while waiting to retry is not uploaded again", async () => {
+    vi.useFakeTimers();
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    h.call("id1").h.onRetry(5000);
+    q<HTMLButtonElement>(h, ".file-remove").click();
+    vi.advanceTimersByTime(10_000);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("drag and drop", () => {
   it("adds dropped PDFs and rejects the rest by name", async () => {
     const h = await setup();
-    h.drag({ type: "drop", paths: ["C:\\x\\a.pdf", "C:\\x\\notes.docx", "C:\\x\\pic.png"] });
-    expect(apiOf(h).extract).toHaveBeenCalledTimes(1);
+    drop("a.pdf", new File(["x"], "notes.docx"), new File(["x"], "pic.png"));
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(1);
     expect(rows(h)).toHaveLength(1);
     expect(q(h, "#notice").hidden).toBe(false);
     expect(text(h, "#notice-text")).toContain("notes.docx, pic.png");
@@ -193,41 +426,115 @@ describe("drag and drop", () => {
 
   it("dropping only non-PDFs starts nothing", async () => {
     const h = await setup();
-    h.drag({ type: "drop", paths: ["C:\\a.txt"] });
-    expect(apiOf(h).extract).not.toHaveBeenCalled();
+    drop(new File(["x"], "a.txt"));
+    expect(apiOf(h).convert).not.toHaveBeenCalled();
     expect(text(h, "#notice-text")).toContain("a.txt");
+    expect(text(h, "#notice-text")).toBe(
+      "This file is not a PDF and was skipped: a.txt. Choose files that end in .pdf.",
+    );
   });
 
   it("highlights the drop zone while dragging and clears on leave and drop", async () => {
     const h = await setup();
     const dz = q(h, "#dropzone");
-    h.drag({ type: "enter", paths: ["C:\\a.pdf"] });
+    window.dispatchEvent(dragEvent("dragenter"));
     expect(dz.classList.contains("is-dragging")).toBe(true);
-    h.drag({ type: "leave" });
+    expect(text(h, "#dz-title")).toBe("Release to add the files");
+    window.dispatchEvent(dragEvent("dragleave"));
     expect(dz.classList.contains("is-dragging")).toBe(false);
-    h.drag({ type: "enter", paths: [] });
-    h.drag({ type: "drop", paths: ["C:\\a.pdf"] });
+    window.dispatchEvent(dragEvent("dragenter"));
+    drop("a.pdf");
     expect(dz.classList.contains("is-dragging")).toBe(false);
+    expect(rows(h)).toHaveLength(1);
+  });
+
+  it("stays highlighted while moving over child elements", async () => {
+    const h = await setup();
+    const dz = q(h, "#dropzone");
+    window.dispatchEvent(dragEvent("dragenter"));
+    window.dispatchEvent(dragEvent("dragenter"));
+    window.dispatchEvent(dragEvent("dragleave"));
+    expect(dz.classList.contains("is-dragging")).toBe(true);
+    window.dispatchEvent(dragEvent("dragleave"));
+    expect(dz.classList.contains("is-dragging")).toBe(false);
+  });
+
+  it("ignores drags that carry no files", async () => {
+    const h = await setup();
+    window.dispatchEvent(dragEvent("dragenter", [], ["text/plain"]));
+    expect(q(h, "#dropzone").classList.contains("is-dragging")).toBe(false);
+  });
+
+  it("accepts the drop instead of letting the browser open the file", async () => {
+    await setup();
+    const over = dragEvent("dragover");
+    window.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(true);
+    expect((over as Event & { dataTransfer: DataTransfer }).dataTransfer.dropEffect).toBe("copy");
+    const dropped = dragEvent("drop", []);
+    window.dispatchEvent(dropped);
+    expect(dropped.defaultPrevented).toBe(true);
+  });
+
+  it("stops listening after dispose", async () => {
+    const h = await setup();
+    h.app.dispose();
+    drop("a.pdf");
+    expect(rows(h)).toHaveLength(0);
   });
 
   it("the notice can be dismissed", async () => {
     const h = await setup();
-    h.drag({ type: "drop", paths: ["C:\\a.txt"] });
+    drop(new File(["x"], "a.txt"));
     q(h, "#notice-dismiss").click();
     expect(q(h, "#notice").hidden).toBe(true);
   });
 });
 
 describe("statuses and progress", () => {
+  it("shows upload percentage with a small progress bar", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    h.call("id1").h.onUploadProgress(400, 1000);
+    const li = rows(h)[0];
+    expect(li.dataset.status).toBe("uploading");
+    expect(li.querySelector(".chip")?.textContent).toBe("Uploading 40%");
+    expect(li.querySelector<HTMLElement>(".file-extra")?.hidden).toBe(false);
+    const bar = li.querySelector(".file-extra [role=progressbar]");
+    expect(bar?.getAttribute("aria-label")).toBe("Upload progress for a.pdf");
+    expect(bar?.getAttribute("aria-valuenow")).toBe("40");
+    expect(text(h, "#pv-state-title")).toBe("Uploading… 40%");
+    expect(text(h, "#pv-state-body")).toBe("The preview of a.pdf appears when extraction finishes.");
+    expect(text(h, "#progress-text")).toBe("Starting 1 file…");
+  });
+
+  it("shows Uploading without a percentage while the size is unknown", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    h.call("id1").h.onUploadProgress(0, 0);
+    expect(chips(h)).toEqual(["Uploading"]);
+  });
+
+  it("goes back to Queued once the server has the file", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    h.call("id1").h.onUploadProgress(1000, 1000);
+    h.call("id1").h.onAccepted();
+    expect(chips(h)).toEqual(["Queued"]);
+    h.progress("id1", 0, 0);
+    expect(chips(h)).toEqual(["Extracting"]);
+  });
+
   it("shows extracting percentage per file and overall progress", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
-    h.progress({ id: "id1", done: 5, total: 10 });
-    h.progress({ id: "id2", done: 0, total: 0 });
+    await addViaInput(h, "a.pdf", "b.pdf");
+    h.progress("id1", 5, 10);
+    h.progress("id2", 0, 0);
     expect(rows(h)[0].querySelector(".chip")?.textContent).toBe("Extracting 50%");
     expect(rows(h)[1].querySelector(".chip")?.textContent).toBe("Extracting");
     const bar = rows(h)[0].querySelector(".file-extra [role=progressbar]");
     expect(bar?.getAttribute("aria-valuenow")).toBe("50");
+    expect(bar?.getAttribute("aria-label")).toBe("Extraction progress for a.pdf");
     expect(q(h, "#progress").hidden).toBe(false);
     expect(text(h, "#progress-text")).toContain("5 of 10 pages (50%)");
     expect(q(h, "#progress-bar").getAttribute("aria-valuenow")).toBe("50");
@@ -236,8 +543,8 @@ describe("statuses and progress", () => {
 
   it("turns a file Ready and completes the overall bar", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
-    h.progress({ id: "id1", done: 2, total: 4 });
+    await addViaInput(h, "a.pdf");
+    h.progress("id1", 2, 4);
     h.done(okDone("id1", 4));
     await flush();
     expect(rows(h)[0].querySelector(".chip")?.textContent).toBe("Ready");
@@ -248,7 +555,7 @@ describe("statuses and progress", () => {
 
   it("shows error message and hint from the backend", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     h.done({
       id: "id1",
       ok: false,
@@ -265,7 +572,7 @@ describe("statuses and progress", () => {
 
   it("lists warnings in the meta line and preview header", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     h.done({ id: "id1", ok: true, pages: 2, warnings: ["Page 2: skipped"] });
     expect(rows(h)[0].querySelector(".file-meta")?.textContent).toBe("2 pages · 1 warning");
     expect(q(h, "#pv-meta").getAttribute("title")).toBe("Page 2: skipped");
@@ -273,13 +580,35 @@ describe("statuses and progress", () => {
 
   it("keeps the row element and its focus across progress updates", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     const main = rows(h)[0].querySelector<HTMLButtonElement>(".file-main");
     main?.focus();
-    h.progress({ id: "id1", done: 1, total: 10 });
-    h.progress({ id: "id1", done: 2, total: 10 });
+    h.call("id1").h.onUploadProgress(10, 100);
+    h.call("id1").h.onUploadProgress(20, 100);
+    h.progress("id1", 1, 10);
+    h.progress("id1", 2, 10);
     expect(rows(h)[0].querySelector(".file-main")).toBe(main);
     expect(document.activeElement).toBe(main);
+  });
+
+  it("shows the session-expired notice when the sign-in has expired", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    h.done({
+      id: "id1",
+      ok: false,
+      error: {
+        code: "session_expired",
+        message: "Your sign-in session has expired.",
+        hint: "Reload the page to sign in again, then add the file again.",
+      },
+    });
+    expect(rows(h)[0].dataset.status).toBe("error");
+    expect(q(h, "#notice").hidden).toBe(false);
+    expect(q(h, "#notice").dataset.tone).toBe("error");
+    expect(text(h, "#notice-text")).toBe(
+      "Your sign-in session has expired. Reload the page to sign in again; files in the list will need to be added again.",
+    );
   });
 });
 
@@ -292,7 +621,7 @@ describe("password flow", () => {
 
   async function locked() {
     const h = await setup();
-    await addViaDialog(h, "C:\\secret.pdf");
+    await addViaInput(h, "secret.pdf");
     h.done(needPassword);
     return h;
   }
@@ -307,21 +636,30 @@ describe("password flow", () => {
     expect(form(h).querySelector("button")?.textContent).toBe("Unlock");
   });
 
-  it("re-runs extraction with the typed password", async () => {
+  it("uploads the file again with the typed password", async () => {
     const h = await locked();
     form(h).querySelector("input")!.value = "s3cret";
-    apiOf(h).extract.mockClear();
+    apiOf(h).convert.mockClear();
     submit(h);
-    expect(apiOf(h).extract).toHaveBeenCalledWith("id1", "C:\\secret.pdf", "s3cret");
-    expect(rows(h)[0].dataset.status).toBe("extracting");
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(1);
+    expect(h.call("id1").file.name).toBe("secret.pdf");
+    expect(h.call("id1").password).toBe("s3cret");
+    expect(rows(h)[0].dataset.status).toBe("uploading");
     expect(h.root.querySelector("#files form")).toBeNull();
+  });
+
+  it("never keeps the password in the store", async () => {
+    const h = await locked();
+    form(h).querySelector("input")!.value = "s3cret";
+    submit(h);
+    expect(JSON.stringify(h.app.store.get())).not.toContain("s3cret");
   });
 
   it("does not call the backend for an empty password", async () => {
     const h = await locked();
-    apiOf(h).extract.mockClear();
+    apiOf(h).convert.mockClear();
     submit(h);
-    expect(apiOf(h).extract).not.toHaveBeenCalled();
+    expect(apiOf(h).convert).not.toHaveBeenCalled();
     expect(rows(h)[0].dataset.status).toBe("password");
   });
 
@@ -336,10 +674,10 @@ describe("password flow", () => {
 
   it("keeps the typed text when unrelated files change", async () => {
     const h = await locked();
-    await addViaDialog(h, "C:\\other.pdf");
+    await addViaInput(h, "other.pdf");
     const input = form(h).querySelector("input")!;
     input.value = "half-typed";
-    h.progress({ id: "id2", done: 1, total: 5 });
+    h.progress("id2", 1, 5);
     expect(form(h).querySelector("input")).toBe(input);
     expect(input.value).toBe("half-typed");
   });
@@ -352,18 +690,28 @@ describe("password flow", () => {
     expect(rows(h)[0].dataset.status).toBe("ready");
     expect(convertBtn(h).disabled).toBe(false);
   });
+
+  it("sends the password again when the server was busy", async () => {
+    vi.useFakeTimers();
+    const h = await locked();
+    form(h).querySelector("input")!.value = "s3cret";
+    submit(h);
+    h.call("id1").h.onRetry(5000);
+    expect(rows(h)[0].dataset.status).toBe("queued");
+    vi.advanceTimersByTime(5000);
+    expect(h.call("id1").password).toBe("s3cret");
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("selection and preview", () => {
   it("previews the first loaded file by default", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf");
     h.done(okDone("id2"));
     h.done(okDone("id1"));
     await flush();
     expect(rows(h)[0].classList.contains("is-selected")).toBe(true);
-    expect(apiOf(h).getMarkdown).toHaveBeenCalledTimes(1);
-    expect(apiOf(h).getMarkdown).toHaveBeenCalledWith("id1");
     expect(q(h, "#pv-rendered").hidden).toBe(false);
     expect(q(h, "#pv-text").hidden).toBe(true);
     expect(q(h, "#pv-text").textContent).toBe("# Markdown of id1");
@@ -371,9 +719,15 @@ describe("selection and preview", () => {
     expect(q<HTMLButtonElement>(h, "#copy").disabled).toBe(false);
   });
 
+  it("shows name and size as the preview title tooltip", async () => {
+    const h = await setup();
+    await addViaInput(h, pdf("a.pdf", { size: 2_411_725 }));
+    expect(q(h, "#pv-title").getAttribute("title")).toBe("a.pdf · 2.3 MB");
+  });
+
   it("clicking another file selects and previews it", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf");
     h.done(okDone("id1"));
     h.done(okDone("id2"));
     await flush();
@@ -390,8 +744,8 @@ describe("selection and preview", () => {
 
   it("explains why a file that is not ready has no preview", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
-    h.progress({ id: "id1", done: 3, total: 12 });
+    await addViaInput(h, "a.pdf");
+    h.progress("id1", 3, 12);
     expect(text(h, "#pv-state-title")).toBe("Extracting… 25%");
     h.done({ id: "id1", ok: false, error: { code: "password_required", message: "m", hint: "h" } });
     expect(text(h, "#pv-state-title")).toBe("Password required");
@@ -399,39 +753,34 @@ describe("selection and preview", () => {
 
   it("ignores a late preview for a file that is no longer selected", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
-    let release: (v: string) => void = () => undefined;
-    apiOf(h).getMarkdown.mockImplementationOnce(() => new Promise<string>((r) => (release = r)));
-    h.done(okDone("id1"));
+    await addViaInput(h, "a.pdf", "b.pdf");
+    h.done(okDone("id1"), "# STALE");
     h.done(okDone("id2"));
     rows(h)[1].querySelector<HTMLButtonElement>(".file-main")!.click();
-    await flush();
-    release("# STALE");
     await flush();
     expect(q(h, "#pv-text").textContent).toBe("# Markdown of id2");
   });
 
-  it("shows an error with a retry when the preview cannot be fetched", async () => {
+  it("shows an error with a retry when the file has no text", async () => {
     const h = await setup();
-    apiOf(h).getMarkdown.mockRejectedValueOnce("gone");
-    await addViaDialog(h, "C:\\a.pdf");
-    h.done(okDone("id1"));
+    await addViaInput(h, "a.pdf");
+    h.call("id1").h.onDone({ ok: true, pages: 1, warnings: [] });
     await flush();
     expect(text(h, "#pv-state-title")).toBe("The preview could not be loaded");
-    expect(text(h, "#pv-state-body")).toBe("gone");
+    expect(text(h, "#pv-state-body")).toBe(NO_TEXT_YET);
     const retry = q<HTMLButtonElement>(h, "#pv-retry");
     expect(retry.hidden).toBe(false);
     retry.click();
+    expect(text(h, "#pv-state-title")).toBe("Loading preview…");
     await flush();
-    expect(q(h, "#pv-text").textContent).toBe("# Markdown of id1");
+    expect(text(h, "#pv-state-title")).toBe("The preview could not be loaded");
   });
 
   it("renders large output as one text node, not a node per line", async () => {
     const h = await setup();
     const big = Array.from({ length: 50_000 }, (_, i) => `line ${i}`).join("\n");
-    apiOf(h).getMarkdown.mockResolvedValueOnce(big);
-    await addViaDialog(h, "C:\\a.pdf");
-    h.done(okDone("id1"));
+    await addViaInput(h, "a.pdf");
+    h.done(okDone("id1"), big);
     await flush();
     const pre = q(h, "#pv-text");
     expect(pre.childNodes).toHaveLength(1);
@@ -451,7 +800,7 @@ describe("selection and preview", () => {
 
   it("copies the full Markdown and confirms", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     h.done(okDone("id1"));
     await flush();
     q(h, "#copy").click();
@@ -463,7 +812,7 @@ describe("selection and preview", () => {
   it("reports a failed copy", async () => {
     const h = await setup();
     h.copy.mockRejectedValueOnce(new Error("blocked"));
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     h.done(okDone("id1"));
     await flush();
     q(h, "#copy").click();
@@ -485,9 +834,8 @@ describe("raw and rendered views", () => {
   const SAMPLE = "# Title\n\nSome **bold** text.\n";
 
   async function ready(h: Harness, md = SAMPLE) {
-    apiOf(h).getMarkdown.mockResolvedValueOnce(md);
-    await addViaDialog(h, "C:\\a.pdf");
-    h.done(okDone("id1"));
+    await addViaInput(h, "a.pdf");
+    h.done(okDone("id1"), md);
     await flush();
   }
 
@@ -519,7 +867,7 @@ describe("raw and rendered views", () => {
 
   it("keeps the chosen view when another file is selected", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf");
     h.done(okDone("id1"));
     h.done(okDone("id2"));
     await flush();
@@ -532,7 +880,7 @@ describe("raw and rendered views", () => {
 
   it("re-renders the Markdown view for a new document", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf");
     h.done(okDone("id1"));
     h.done(okDone("id2"));
     await flush();
@@ -574,13 +922,14 @@ describe("raw and rendered views", () => {
 });
 
 describe("removing files", () => {
-  it("remove tells the backend, drops the row and moves the selection", async () => {
+  it("remove aborts the upload, drops the row and moves the selection", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf");
     h.done(okDone("id2"));
     q<HTMLButtonElement>(h, "li[data-id=id1] .file-remove").click();
     await flush();
-    expect(apiOf(h).remove).toHaveBeenCalledWith("id1");
+    expect(h.call("id1").abort).toHaveBeenCalledTimes(1);
+    expect(h.call("id2").abort).not.toHaveBeenCalled();
     expect(rows(h)).toHaveLength(1);
     expect(rows(h)[0].classList.contains("is-selected")).toBe(true);
     expect(q(h, "#pv-text").textContent).toBe("# Markdown of id2");
@@ -588,17 +937,20 @@ describe("removing files", () => {
 
   it("remove buttons name their file for screen readers", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     expect(q(h, ".file-remove").getAttribute("aria-label")).toBe("Remove a.pdf");
   });
 
-  it("Clear all removes every file and resets the panels", async () => {
+  it("Clear all aborts uploads, removes every file and resets the panels", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf", "c.pdf");
     h.done(okDone("id1"));
     await flush();
     q(h, "#clear-all").click();
-    expect(apiOf(h).remove).toHaveBeenCalledTimes(2);
+    expect(h.call("id1").abort).not.toHaveBeenCalled();
+    expect(h.call("id2").abort).toHaveBeenCalledTimes(1);
+    expect(h.call("id3").abort).toHaveBeenCalledTimes(1);
+    expect(apiOf(h).convert).toHaveBeenCalledTimes(3);
     expect(rows(h)).toHaveLength(0);
     expect(q(h, "#pv-text").hidden).toBe(true);
     expect(q(h, "#pv-text").textContent).toBe("");
@@ -608,10 +960,11 @@ describe("removing files", () => {
 
   it("events for removed files are ignored", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     q<HTMLButtonElement>(h, ".file-remove").click();
     h.done(okDone("id1"));
-    h.progress({ id: "id1", done: 1, total: 2 });
+    h.progress("id1", 1, 2);
+    h.call("id1").h.onUploadProgress(1, 2);
     expect(rows(h)).toHaveLength(0);
   });
 });
@@ -620,7 +973,7 @@ describe("Convert to Markdown", () => {
   it("is disabled until a file is ready and explains why", async () => {
     const h = await setup();
     expect(convertBtn(h).title).toContain("Add a PDF");
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     expect(convertBtn(h).disabled).toBe(true);
     expect(convertBtn(h).title).toContain("finish extracting");
     h.done(okDone("id1"));
@@ -628,112 +981,133 @@ describe("Convert to Markdown", () => {
     expect(convertBtn(h).title).toBe("");
   });
 
-  it("asks for a folder, remembers it and saves only the ready files", async () => {
+  it("downloads one ready file as a .md file", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\in\\a.pdf", "C:\\in\\b.pdf", "C:\\in\\c.pdf");
+    await addViaInput(h, "report.pdf");
+    h.done(okDone("id1"), "# Zażółć gęślą jaźń — 日本語\n");
+    convertBtn(h).click();
+    expect(text(h, "#bar-status")).toBe("Preparing download…");
+    await flush();
+    expect(h.download).toHaveBeenCalledTimes(1);
+    const [blob, name] = h.download.mock.calls[0];
+    expect(name).toBe("report.md");
+    expect(blob.type).toBe("text/markdown;charset=utf-8");
+    expect(new TextDecoder().decode(await readBlob(blob))).toBe("# Zażółć gęślą jaźń — 日本語\n");
+    expect(text(h, "#result-summary")).toBe("report.md downloaded");
+    expect(qa(h, "#result-saved-list li").map((l) => l.textContent)).toEqual(["report.md"]);
+    expect(text(h, "#result-saved-summary")).toBe("Show saved file");
+    expect(convertBtn(h).disabled).toBe(false);
+  });
+
+  it("downloads only the ready files, several as one ZIP", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf", "b.pdf", "c.pdf");
     h.done(okDone("id1"));
     h.done(okDone("id3"));
-    apiOf(h).pickFolder.mockResolvedValueOnce("C:\\out");
     convertBtn(h).click();
     await flush();
-    expect(apiOf(h).pickFolder).toHaveBeenCalledWith(undefined);
-    expect(apiOf(h).saveAll).toHaveBeenCalledWith("C:\\out", [
-      { id: "id1", name: "a.pdf" },
-      { id: "id3", name: "c.pdf" },
-    ]);
-    expect(h.store.get("pdf2md.lastFolder")).toBe("C:\\out");
+    expect(h.download).toHaveBeenCalledTimes(1);
+    const [blob, name] = h.download.mock.calls[0];
+    expect(name).toBe("pdf2md-20261213-101500.zip");
+    expect(blob.type).toBe("application/zip");
+    const files = unzipSync(await readBlob(blob));
+    expect(Object.keys(files).sort()).toEqual(["a.md", "c.md"]);
+    expect(strFromU8(files["a.md"])).toBe("# Markdown of id1");
+    expect(strFromU8(files["c.md"])).toBe("# Markdown of id3");
     expect(q(h, "#result").hidden).toBe(false);
-    expect(text(h, "#result-summary")).toBe("2 files saved to C:\\out");
+    expect(q(h, "#result").dataset.tone).toBe("ok");
+    expect(text(h, "#result-summary")).toBe("2 files downloaded as pdf2md-20261213-101500.zip");
+    expect(qa(h, "#result-saved-list li").map((l) => l.textContent)).toEqual(["a.md", "c.md"]);
+    expect(text(h, "#result-saved-summary")).toBe("Show saved files");
+    expect(convertBtn(h).disabled).toBe(false);
+  });
+
+  it("never repeats a name inside the ZIP", async () => {
+    const h = await setup();
+    await addViaInput(
+      h,
+      pdf("report.pdf", { lastModified: 1 }),
+      pdf("report.pdf", { lastModified: 2 }),
+      pdf("Report.PDF", { lastModified: 3 }),
+    );
+    h.done(okDone("id1"), "A");
+    h.done(okDone("id2"), "B");
+    h.done(okDone("id3"), "C");
+    convertBtn(h).click();
+    await flush();
+    const files = unzipSync(await readBlob(h.download.mock.calls[0][0]));
+    expect(Object.keys(files).sort()).toEqual(["Report (2).md", "report (1).md", "report.md"]);
+    expect(strFromU8(files["report.md"])).toBe("A");
+    expect(strFromU8(files["report (1).md"])).toBe("B");
+    expect(strFromU8(files["Report (2).md"])).toBe("C");
     expect(qa(h, "#result-saved-list li").map((l) => l.textContent)).toEqual([
-      "OUT\\a.md",
-      "OUT\\c.md",
+      "report.md",
+      "report (1).md",
+      "Report (2).md",
     ]);
-    expect(convertBtn(h).disabled).toBe(false);
-  });
-
-  it("starts the folder picker in the last used folder", async () => {
-    const h = await setup();
-    h.store.set("pdf2md.lastFolder", "D:\\notes");
-    await addViaDialog(h, "C:\\a.pdf");
-    h.done(okDone("id1"));
-    convertBtn(h).click();
-    await flush();
-    expect(apiOf(h).pickFolder).toHaveBeenCalledWith("D:\\notes");
-  });
-
-  it("saves nothing when the folder picker is cancelled", async () => {
-    const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
-    h.done(okDone("id1"));
-    apiOf(h).pickFolder.mockResolvedValueOnce(null);
-    convertBtn(h).click();
-    await flush();
-    expect(apiOf(h).saveAll).not.toHaveBeenCalled();
-    expect(q(h, "#result").hidden).toBe(true);
-    expect(convertBtn(h).disabled).toBe(false);
-    expect(h.store.has("pdf2md.lastFolder")).toBe(false);
   });
 
   it("lists failures with their reasons", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf", "C:\\b.pdf");
+    await addViaInput(h, "a.pdf", "b.pdf");
     h.done(okDone("id1"));
-    h.done(okDone("id2"));
-    apiOf(h).pickFolder.mockResolvedValueOnce("C:\\ro");
-    apiOf(h).saveAll.mockResolvedValueOnce([
-      { id: "id1", path: "C:\\ro\\a.md" },
-      { id: "id2", error: "Cannot write to C:\\ro: access denied. Choose another folder." },
-    ]);
+    h.call("id2").h.onDone({ ok: true, pages: 1, warnings: [] });
     convertBtn(h).click();
     await flush();
-    expect(text(h, "#result-summary")).toBe("1 file saved to C:\\ro. 1 failed.");
+    expect(h.download.mock.calls[0][1]).toBe("a.md");
+    expect(text(h, "#result-summary")).toBe("a.md downloaded. 1 failed.");
     expect(q(h, "#result").dataset.tone).toBe("error");
     const failed = qa(h, "#result-failed li");
     expect(failed).toHaveLength(1);
     expect(failed[0].textContent).toContain("b.pdf");
-    expect(failed[0].textContent).toContain("access denied");
+    expect(failed[0].textContent).toContain(
+      "b.pdf has no extracted text to download. Wait for it to finish, or add it again.",
+    );
   });
 
-  it("reports a rejected save call as a notice and re-enables the button", async () => {
+  it("says so when nothing could be downloaded", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
-    h.done(okDone("id1"));
-    apiOf(h).pickFolder.mockResolvedValueOnce("C:\\out");
-    apiOf(h).saveAll.mockRejectedValueOnce("disk exploded");
+    await addViaInput(h, "a.pdf");
+    h.call("id1").h.onDone({ ok: true, pages: 1, warnings: [] });
     convertBtn(h).click();
     await flush();
-    expect(text(h, "#notice-text")).toContain("disk exploded");
-    expect(text(h, "#notice-text")).toContain("C:\\out");
+    expect(h.download).not.toHaveBeenCalled();
+    expect(text(h, "#result-summary")).toBe("Nothing was downloaded: 1 file could not be prepared.");
+    expect(q(h, "#result-saved").hidden).toBe(true);
+  });
+
+  it("reports a failed download as a notice and re-enables the button", async () => {
+    const h = await setup();
+    await addViaInput(h, "a.pdf");
+    h.done(okDone("id1"));
+    h.download.mockImplementationOnce(() => {
+      throw new Error("disk exploded");
+    });
+    convertBtn(h).click();
+    await flush();
+    expect(text(h, "#notice-text")).toBe("Could not prepare the download: disk exploded. Try again.");
+    expect(q(h, "#result").hidden).toBe(true);
     expect(convertBtn(h).disabled).toBe(false);
   });
 
   it("does not run twice on a double click", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     h.done(okDone("id1"));
-    apiOf(h).pickFolder.mockResolvedValue("C:\\out");
     convertBtn(h).click();
     convertBtn(h).click();
     await flush();
-    expect(apiOf(h).saveAll).toHaveBeenCalledTimes(1);
+    expect(h.download).toHaveBeenCalledTimes(1);
   });
 
   it("the summary can be dismissed", async () => {
     const h = await setup();
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     h.done(okDone("id1"));
-    apiOf(h).pickFolder.mockResolvedValueOnce("C:\\out");
     convertBtn(h).click();
     await flush();
     q(h, "#result-dismiss").click();
     expect(q(h, "#result").hidden).toBe(true);
-  });
-
-  it("summarize marks items missing from the backend answer as failed", () => {
-    const s = summarize("D", [{ id: "x", name: "x.pdf" }], []);
-    expect(s.saved).toEqual([]);
-    expect(s.failed[0]).toMatchObject({ id: "x", name: "x.pdf" });
-    expect(s.failed[0].error).not.toBe("");
   });
 });
 
@@ -741,9 +1115,11 @@ describe("accessibility", () => {
   it("has live regions for status that do not announce per-page progress", async () => {
     const h = await setup();
     expect(q(h, "#live").getAttribute("aria-live")).toBe("polite");
-    await addViaDialog(h, "C:\\a.pdf");
+    await addViaInput(h, "a.pdf");
     expect(text(h, "#live")).toBe("0 of 1 file ready");
-    h.progress({ id: "id1", done: 1, total: 9 });
+    h.call("id1").h.onUploadProgress(5, 10);
+    expect(text(h, "#live")).toBe("0 of 1 file ready");
+    h.progress("id1", 1, 9);
     expect(text(h, "#live")).toBe("0 of 1 file ready");
     h.done(okDone("id1"));
     expect(text(h, "#live")).toBe("1 of 1 file ready");

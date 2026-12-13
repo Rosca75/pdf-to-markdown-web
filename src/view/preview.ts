@@ -1,4 +1,5 @@
-import { percentOf, type PreviewMode, type State } from "../state";
+import { formatBytes } from "../format";
+import { percentOf, uploadPercentOf, type PreviewMode, type State } from "../state";
 import { plural, setAttr, setHidden, setText } from "./dom";
 import { renderMarkdown } from "./markdown";
 import type { Refs } from "./shell";
@@ -44,6 +45,13 @@ function messageFor(s: State): Message {
   switch (file.status.kind) {
     case "queued":
       return { title: "Waiting to start", body: `${file.name} is next in line.` };
+    case "uploading": {
+      const p = uploadPercentOf(file);
+      return {
+        title: p === null ? "Uploading…" : `Uploading… ${p}%`,
+        body: `The preview of ${file.name} appears when extraction finishes.`,
+      };
+    }
     case "extracting": {
       const p = percentOf(file);
       return {
@@ -74,7 +82,7 @@ export function renderPreview(r: Refs, s: State): void {
   const showText = !!file && p.kind === "ready" && p.id === file.id;
 
   setText(r.pvTitle, file ? file.name : "Preview");
-  setAttr(r.pvTitle, "title", file ? file.path : null);
+  setAttr(r.pvTitle, "title", file ? `${file.name} · ${formatBytes(file.size)}` : null);
 
   const meta: string[] = [];
   let truncated = false;

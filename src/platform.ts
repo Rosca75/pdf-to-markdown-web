@@ -1,36 +1,4 @@
-/** Browser-side helpers that are not Tauri calls: storage and clipboard. */
-
-export interface KeyValueStore {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-const LAST_FOLDER_KEY = "pdf2md.lastFolder";
-
-/** localStorage can be absent or throw (private mode, blocked data). */
-export function defaultStorage(): KeyValueStore | null {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
-export function readLastFolder(store: KeyValueStore | null): string | undefined {
-  try {
-    return store?.getItem(LAST_FOLDER_KEY) || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function writeLastFolder(store: KeyValueStore | null, dir: string): void {
-  try {
-    store?.setItem(LAST_FOLDER_KEY, dir);
-  } catch {
-    /* remembering the folder is a convenience only */
-  }
-}
+/** Browser-side helpers that are not network calls: the clipboard. */
 
 /** Copy text to the clipboard; rejects when every method fails. */
 export async function copyText(text: string): Promise<void> {

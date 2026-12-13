@@ -1,4 +1,5 @@
-import { percentOf, type FileItem, type State, type Status } from "../state";
+import { formatBytes } from "../format";
+import { percentOf, uploadPercentOf, type FileItem, type State, type Status } from "../state";
 import { el, plural, setAttr, setText } from "./dom";
 
 /**
@@ -32,6 +33,10 @@ export function chipText(file: FileItem): string {
   switch (s.kind) {
     case "queued":
       return "Queued";
+    case "uploading": {
+      const p = uploadPercentOf(file);
+      return p === null ? "Uploading" : `Uploading ${p}%`;
+    }
     case "extracting": {
       const p = percentOf(file);
       return p === null ? "Extracting" : `Extracting ${p}%`;
@@ -62,7 +67,7 @@ function buildRow(file: FileItem): Row {
   const chip = el("span", { class: "chip" });
   const meta = el("span", { class: "file-meta" });
   main.append(dot, name, chip, meta);
-  main.title = file.path;
+  main.title = `${file.name} · ${formatBytes(file.size)}`;
 
   const remove = el(
     "button",
@@ -85,14 +90,15 @@ function buildExtra(row: Row, file: FileItem): void {
   row.extraKind = s.kind;
   row.extra.hidden = s.kind === "queued" || s.kind === "ready";
 
-  if (s.kind === "extracting") {
+  if (s.kind === "extracting" || s.kind === "uploading") {
+    const label = s.kind === "uploading" ? "Upload progress" : "Extraction progress";
     const fill = el("div", { class: "bar-fill" });
     const bar = el(
       "div",
       {
         class: "bar-track bar-small",
         role: "progressbar",
-        "aria-label": `Extraction progress for ${file.name}`,
+        "aria-label": `${label} for ${file.name}`,
         "aria-valuemin": "0",
         "aria-valuemax": "100",
       },
@@ -140,8 +146,8 @@ function patchRow(row: Row, file: FileItem, selected: boolean): void {
     }
   }
 
-  if (s.kind === "extracting" && row.fill && row.bar) {
-    const p = percentOf(file);
+  if ((s.kind === "extracting" || s.kind === "uploading") && row.fill && row.bar) {
+    const p = s.kind === "uploading" ? uploadPercentOf(file) : percentOf(file);
     row.bar.classList.toggle("is-indeterminate", p === null);
     if (p === null) {
       setAttr(row.bar, "aria-valuenow", null);

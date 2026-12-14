@@ -1,0 +1,15 @@
+/target/
+**/target/
+node_modules/
+/dist/
+*.log
+.DS_Store
+/bench-data/
+coverage/
+/out/
+/test-results/
+/playwright-report/
+*.settings.json
+!deploy/cloudshell/pdf2md-web.settings.example.json
+testResults.xml
+.vitest/

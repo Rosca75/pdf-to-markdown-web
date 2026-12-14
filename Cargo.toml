@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = ["crates/pdf2md-engine", "crates/pdf-fixtures", "crates/pdf2md-web"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Rosca75/pdf-to-markdown-web"
+rust-version = "1.89"
+
+[workspace.dependencies]
+pdf_oxide = "=0.3.78"
+# pdf_oxide 0.3.78 declares office_oxide = "0.1.9" but fails to compile against
+# office_oxide >= 0.1.13 (new required struct field). Pin the last compatible release.
+office_oxide = { version = "=0.1.9", default-features = false }
+rayon = "1.10"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+tempfile = "3"
+toml = "0.8"
+mimalloc = { version = "0.1.52", default-features = false }
+# Web server (crates/pdf2md-web)
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = "0.1"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "set-header", "limit", "trace", "request-id", "util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
+base64 = "0.22"
+bytes = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+# pdf_oxide dominates compile time; optimise it even in dev/test builds so
+# corpus integration tests run at realistic speed.
+[profile.dev.package.pdf_oxide]
+opt-level = 2
+
+# Optimised test builds without LTO: the corpus and performance tests need
+# release-like speed (and no debug assertions), but LTO-linking every test
+# binary would dominate CI time.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
+[profile.bench]
+debug = true
+strip = false

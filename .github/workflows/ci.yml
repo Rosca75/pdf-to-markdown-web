@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  vendored-integrity:
+    name: Vendored engine integrity
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify checksums listed in ENGINE_SOURCE.md
+        run: |
+          sed -n '/<!-- sha256-begin -->/,/<!-- sha256-end -->/p' ENGINE_SOURCE.md | sed '1d;$d' > /tmp/vendored.sha256
+          test -s /tmp/vendored.sha256
+          sha256sum -c --quiet /tmp/vendored.sha256
+          # No unlisted file may appear under the vendored paths either.
+          diff <(awk '{print $2}' /tmp/vendored.sha256 | sort) \
+               <(find crates/pdf2md-engine crates/pdf-fixtures tests/corpus -type f | sort)
+
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --profile ci
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  package:
+    name: Package and smoke test
+    needs: [rust, frontend]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: musl
+      - run: bash scripts/package.sh "0.0.0-ci.${{ github.run_number }}"
+      - name: Smoke test the app zip
+        run: |
+          APP_ZIP="$(ls out/pdf2md-web-*.zip | grep -v -- '-cloudshell\.zip$')"
+          bash scripts/smoke.sh "$APP_ZIP"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: out/*.zip
+          if-no-files-found: error
+
+  e2e:
+    name: End-to-end (Playwright)
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: out
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-test-results
+          path: test-results/
+
+  powershell:
+    name: PowerShell (PSScriptAnalyzer + Pester)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install modules
+        run: Install-Module PSScriptAnalyzer,Pester -Force -Scope CurrentUser -SkipPublisherCheck
+      - name: PSScriptAnalyzer
+        run: |
+          $results = Invoke-ScriptAnalyzer -Path deploy -Recurse -Settings deploy/PSScriptAnalyzerSettings.psd1
+          $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          $bad = @($results | Where-Object { $_.Severity -in 'Error', 'Warning' })
+          if ($bad.Count -gt 0) { throw "PSScriptAnalyzer found $($bad.Count) error(s) or warning(s)" }
+      - name: Pester
+        run: Invoke-Pester -Path deploy/tests -CI
